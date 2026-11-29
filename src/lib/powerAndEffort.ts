@@ -14,7 +14,12 @@ import { normalizeActivityType } from './valhalla';
 const GRAVITY = 9.80665;
 const AIR_DENSITY = 1.225;
 const MAX_GRADE = 0.35;
-const MAX_WATTS = 1400;
+const MAX_WATTS = 1500;
+/** A longer gap is a lost signal, not a power sample. */
+const MAX_SEGMENT_GAP_SECONDS = 30;
+/** Speeds outside this range come from a teleporting fix, not a bike. */
+const MIN_SEGMENT_SPEED_MPS = 0.5;
+const MAX_SEGMENT_SPEED_MPS = 25;
 const NP_WINDOW_SECONDS = 30;
 const PEAK_WINDOW_SECONDS = 1200;
 const SUGGESTED_FTP_FACTOR = 0.95;
@@ -85,8 +90,12 @@ function buildPowerSamples(
       ? points[i].time - points[i - 1].time
       : segment / averageSpeed;
     if (!(dt > 0)) continue;
+    // A gap in the track (tunnel, pocket, dead zone) makes the segment an
+    // average over the outage, so its instantaneous power is meaningless.
+    if (dt > MAX_SEGMENT_GAP_SECONDS) continue;
 
     const speed = segment / dt;
+    if (!(speed >= MIN_SEGMENT_SPEED_MPS) || speed > MAX_SEGMENT_SPEED_MPS) continue;
     const grade = clamp((points[i].ele - points[i - 1].ele) / segment, -MAX_GRADE, MAX_GRADE);
     const angle = Math.atan(grade);
 
@@ -226,9 +235,11 @@ export function computeCyclingPowerAnalysis(
   if (!built) return null;
 
   const ftp = profile.ftpWatts > 0 ? profile.ftpWatts : DEFAULT_RIDER_PROFILE.ftpWatts;
-  const avgPowerWatts = Math.round(weightedAveragePower(built.samples));
+  const avgPowerWatts = Math.round(clamp(weightedAveragePower(built.samples), 0, MAX_WATTS));
   const series = expandToSeconds(built.samples);
-  const normalizedPowerWatts = Math.round(normalizedPower(series, avgPowerWatts));
+  const normalizedPowerWatts = Math.round(
+    clamp(normalizedPower(series, avgPowerWatts), 0, MAX_WATTS),
+  );
   const peak = peakAveragePower(series, PEAK_WINDOW_SECONDS);
   const intensityFactor = Number((normalizedPowerWatts / ftp).toFixed(2));
   const durationSeconds =
@@ -241,7 +252,7 @@ export function computeCyclingPowerAnalysis(
       profile.bodyWeightKg > 0
         ? Number((avgPowerWatts / profile.bodyWeightKg).toFixed(2))
         : 0,
-    peak20MinWatts: peak === null ? null : Math.round(peak),
+    peak20MinWatts: peak === null ? null : Math.round(clamp(peak, 0, MAX_WATTS)),
     intensityFactor,
     tss: Math.round(
       ((durationSeconds * normalizedPowerWatts * intensityFactor) / (ftp * 3600)) * 100,

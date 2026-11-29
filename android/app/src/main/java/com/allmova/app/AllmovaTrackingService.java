@@ -11,12 +11,10 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.location.Location;
-import android.location.LocationListener;
-import android.location.LocationManager;
 import android.os.Build;
-import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.IBinder;
-import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Log;
@@ -25,6 +23,13 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
+
+import com.google.android.gms.location.FusedLocationProviderClient;
+import com.google.android.gms.location.LocationCallback;
+import com.google.android.gms.location.LocationRequest;
+import com.google.android.gms.location.LocationResult;
+import com.google.android.gms.location.LocationServices;
+import com.google.android.gms.location.Priority;
 
 import org.json.JSONObject;
 
@@ -58,8 +63,9 @@ public class AllmovaTrackingService extends Service {
     private static final float MAX_BUFFERED_ACCURACY_METERS = 100f;
 
     private PowerManager.WakeLock wakeLock;
-    private LocationManager locationManager;
-    private LocationListener locationListener;
+    private FusedLocationProviderClient fusedLocationClient;
+    private LocationCallback locationCallback;
+    private HandlerThread locationThread;
     private boolean locationUpdatesActive = false;
 
     @Override
@@ -152,12 +158,14 @@ public class AllmovaTrackingService extends Service {
     }
 
     /**
-     * Requests the highest accuracy the platform offers.
+     * Requests the highest accuracy the platform offers through Google's fused
+     * location provider — the same engine Strava uses. It merges GPS, Wi-Fi and
+     * cell signals, keeps the satellite stream alive while the screen is off and
+     * degrades to the network provider instead of going silent.
      *
-     * API 31+ gets a `LocationRequest` with high quality, a 1 s interval, a
-     * 500 ms fastest interval and zero batching delay, which is the closest
-     * platform equivalent of a continuous GPS stream. Older releases fall back
-     * to the two providers with the same cadence.
+     * A 1 s interval, a 500 ms fastest interval and zero batching delay keep the
+     * track continuous inside a jacket pocket. Callbacks run on a dedicated
+     * HandlerThread so a buffer write never blocks the main thread.
      */
     private void startLocationUpdates() {
         if (locationUpdatesActive) return;
@@ -166,76 +174,50 @@ public class AllmovaTrackingService extends Service {
             return;
         }
 
-        locationManager = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
-        if (locationManager == null) return;
-
-        locationListener = new LocationListener() {
-            @Override
-            public void onLocationChanged(@NonNull Location location) {
-                handleLocation(location);
-            }
-
-            @Override
-            public void onProviderEnabled(@NonNull String provider) {
-                // Nothing to do: the listener keeps running.
-            }
-
-            @Override
-            public void onProviderDisabled(@NonNull String provider) {
-                // The OS resumes the stream once the provider is back.
-            }
-
-            @Override
-            public void onStatusChanged(String provider, int status, Bundle extras) {
-                // Deprecated on API 30+, kept for older devices.
-            }
-        };
-
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                android.location.LocationRequest request =
-                        new android.location.LocationRequest.Builder(UPDATE_INTERVAL_MS)
-                                .setQuality(android.location.LocationRequest.QUALITY_HIGH_ACCURACY)
-                                .setMinUpdateIntervalMillis(FASTEST_INTERVAL_MS)
-                                .setMaxUpdateDelayMillis(0L)
-                                .build();
-                // The (request, listener, looper) overload is @SystemApi; the
-                // public API 31 shape takes the provider and an executor.
-                locationManager.requestLocationUpdates(
-                        LocationManager.GPS_PROVIDER,
-                        request,
-                        ContextCompat.getMainExecutor(this),
-                        locationListener);
-            } else {
-                requestProvider(LocationManager.GPS_PROVIDER);
-                requestProvider(LocationManager.NETWORK_PROVIDER);
+            if (fusedLocationClient == null) {
+                fusedLocationClient = LocationServices.getFusedLocationProviderClient(this);
             }
+
+            LocationRequest request =
+                    new LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, UPDATE_INTERVAL_MS)
+                            .setMinUpdateIntervalMillis(FASTEST_INTERVAL_MS)
+                            .setMaxUpdateDelayMillis(0L)
+                            .build();
+
+            locationCallback = new LocationCallback() {
+                @Override
+                public void onLocationResult(@NonNull LocationResult result) {
+                    for (Location location : result.getLocations()) {
+                        handleLocation(location);
+                    }
+                }
+            };
+
+            locationThread = new HandlerThread("allmova-location");
+            locationThread.start();
+            fusedLocationClient.requestLocationUpdates(
+                    request, locationCallback, locationThread.getLooper());
             locationUpdatesActive = true;
         } catch (Exception error) {
             Log.w(TAG, "Gagal meminta pembaruan lokasi", error);
-        }
-    }
-
-    private void requestProvider(String provider) {
-        try {
-            if (locationManager == null) return;
-            if (!locationManager.isProviderEnabled(provider)) return;
-            locationManager.requestLocationUpdates(
-                    provider, UPDATE_INTERVAL_MS, 0f, locationListener, Looper.getMainLooper());
-        } catch (Exception error) {
-            Log.w(TAG, "Provider lokasi " + provider + " tidak tersedia", error);
+            stopLocationUpdates();
         }
     }
 
     private void stopLocationUpdates() {
-        if (!locationUpdatesActive || locationManager == null || locationListener == null) {
-            locationUpdatesActive = false;
-            return;
+        if (fusedLocationClient != null && locationCallback != null) {
+            try {
+                fusedLocationClient.removeLocationUpdates(locationCallback);
+            } catch (Exception error) {
+                Log.w(TAG, "Gagal menghentikan pembaruan lokasi", error);
+            }
         }
-        try {
-            locationManager.removeUpdates(locationListener);
-        } catch (Exception error) {
-            Log.w(TAG, "Gagal menghentikan pembaruan lokasi", error);
+        locationCallback = null;
+
+        if (locationThread != null) {
+            locationThread.quitSafely();
+            locationThread = null;
         }
         locationUpdatesActive = false;
     }

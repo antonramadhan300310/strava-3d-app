@@ -2,9 +2,12 @@
 /**
  * Regression test for the recording pipeline in `src/lib/gpsFilter.ts`:
  *
- * - the accuracy gate drops fixes worse than 25 m (cell/Wi-Fi positions taken
- *   under a flyover used to drag the drawn line off the road),
- * - a coordinate spike is rejected for the sport's plausible top speed,
+ * - the accuracy gate drops only fixes worse than 50 m, so a jacket-pocket fix
+ *   is still recorded,
+ * - a coordinate spike is rejected for the sport's plausible top speed only
+ *   across a short interval,
+ * - a valid fix after a signal gap longer than 15 s is accepted untouched as
+ *   the new reference instead of being blocked,
  * - light EMA smoothing calms the jitter without cutting a sharp corner,
  * - the elevation gain ignores altitude noise through a deadband,
  * - auto-pause pauses after five seconds below the sport threshold and resumes
@@ -105,7 +108,7 @@ async function check(name, fn) {
 try {
   const {
     GPS_ACCURACY_LIMIT_METERS,
-    GPS_ACCURACY_LIMIT_MOVING_METERS,
+    GPS_SPIKE_MAX_GAP_SECONDS,
     AUTO_PAUSE_HOLD_MS,
     autoPauseSpeedKmh,
     spikeSpeedLimitKmh,
@@ -120,22 +123,23 @@ try {
     pathToFileURL(path.join(tempDir, 'recordingClock.mjs')).href
   );
 
-  await check('accuracy gate drops fixes worse than 25 m', () => {
-    assert.equal(GPS_ACCURACY_LIMIT_METERS, 25);
+  await check('accuracy gate drops only fixes worse than 50 m', () => {
+    assert.equal(GPS_ACCURACY_LIMIT_METERS, 50);
 
     const filter = createGpsFilter('cycling');
-    const cell = filter.push(fixAt({ accuracy: 30, time: T0 }));
+    const cell = filter.push(fixAt({ accuracy: 60, time: T0 }));
     assert.equal(cell.accepted, false);
     assert.equal(cell.reason, 'accuracy');
 
-    const wifi = filter.push(fixAt({ north: 5, accuracy: 41, time: T0 + 1000 }));
-    assert.equal(wifi.accepted, false);
-    assert.equal(wifi.reason, 'accuracy');
+    // A 41 m fix from inside a jacket pocket is still usable.
+    const pocket = filter.push(fixAt({ north: 5, accuracy: 41, time: T0 + 1000 }));
+    assert.equal(pocket.accepted, true);
+    assert.equal(pocket.reason, null);
 
     const satellite = filter.push(fixAt({ north: 10, accuracy: 8, time: T0 + 2000 }));
     assert.equal(satellite.accepted, true);
     assert.equal(satellite.reason, null);
-    assert.equal(filter.points.length, 1);
+    assert.equal(filter.points.length, 2);
   });
 
   await check('a teleported fix is rejected as a spike', () => {
@@ -180,15 +184,20 @@ try {
     assert.ok(back.speedKmh < 40, `speed ${back.speedKmh} km/h must stay near the ride`);
   });
 
-  await check('drift while standing still is not recorded', () => {
+  await check('consecutive fixes while standing still are never blocked', () => {
     const filter = createGpsFilter('run');
     filter.push(fixAt({ time: T0 }));
 
     for (let i = 1; i <= 5; i += 1) {
       const drift = filter.push(fixAt({ north: 0.4 * (i % 2), time: T0 + i * 1000 }));
-      assert.equal(drift.reason, 'distance');
+      assert.equal(drift.accepted, true);
+      assert.equal(drift.reason, null);
     }
-    assert.equal(filter.points.length, 1);
+    assert.equal(filter.points.length, 6);
+
+    // The post-recording cleanup still removes the stationary zig-zag.
+    const cleaned = cleanupRecordedPolyline(filter.points);
+    assert.ok(cleaned.length <= 2, `cleanup kept ${cleaned.length} stationary points`);
   });
 
   await check('a repeated or backwards timestamp is dropped', () => {
@@ -247,7 +256,11 @@ try {
   await check('smoothing weight grows with the offset from the last fix', () => {
     assert.ok(smoothingAlpha(1, 5) < smoothingAlpha(10, 5));
     assert.ok(smoothingAlpha(10, 5) <= smoothingAlpha(60, 5));
-    assert.ok(smoothingAlpha(0, 0) > 0 && smoothingAlpha(0, 0) < 0.5);
+    assert.ok(smoothingAlpha(0, 0) > 0 && smoothingAlpha(0, 0) < 0.75);
+    assert.ok(
+      smoothingAlpha(0, 5) > smoothingAlpha(0, 45),
+      'a clean satellite fix must be trusted more than a pocket fix',
+    );
   });
 
   await check('elevation noise on a flat road adds no climb', () => {
@@ -329,7 +342,7 @@ try {
     assert.equal(tracker.update(0.5, T0 + 7000).paused, true);
   });
 
-  await check('a stationary session pauses and records no drift', () => {
+  await check('a stationary session pauses and the drift is cleaned at save', () => {
     const filter = createGpsFilter('run');
     const tracker = createAutoPauseTracker('run');
 
@@ -339,12 +352,16 @@ try {
     for (let i = 1; i <= 8; i += 1) {
       const time = T0 + i * 1000;
       const result = filter.push(fixAt({ north: 0.2 * (i % 2), speed: 0.1, time }));
+      assert.equal(result.accepted, true, 'consecutive drift fixes are never blocked');
       const update = tracker.update(result.speedKmh, time);
       if (update.paused && pausedAt === null) pausedAt = time;
     }
 
     assert.equal(pausedAt, T0 + 6000);
-    assert.equal(filter.points.length, 1, 'drift fixes must not be appended');
+    assert.equal(filter.points.length, 9);
+
+    const cleaned = cleanupRecordedPolyline(filter.points);
+    assert.ok(cleaned.length <= 2, `cleanup kept ${cleaned.length} stationary points`);
   });
 
   await check('movement after an auto-pause resumes the session', () => {
@@ -368,12 +385,10 @@ try {
     assert.ok(filter.points.length >= 2, 'the moving fixes are recorded again');
   });
 
-  await check('the adaptive gate accepts 30-40 m fixes while moving', () => {
-    assert.equal(GPS_ACCURACY_LIMIT_MOVING_METERS, 45);
-
+  await check('the accuracy gate accepts every fix up to 50 m', () => {
     const filter = createGpsFilter('cycling');
-    // The initial lock still demands a good satellite fix.
-    assert.equal(filter.push(fixAt({ time: T0, accuracy: 35 })).reason, 'accuracy');
+    // There is no stricter initial lock: a 35 m fix anchors the track.
+    assert.equal(filter.push(fixAt({ time: T0, accuracy: 35 })).accepted, true);
     assert.equal(filter.push(fixAt({ north: 10, accuracy: 6, time: T0 + 1000 })).accepted, true);
 
     // Riding at 36 km/h with the phone inside a jacket pocket.
@@ -381,11 +396,11 @@ try {
     assert.equal(pocket.accepted, true);
     assert.equal(pocket.reason, null);
 
-    const edge = filter.push(fixAt({ north: 30, accuracy: 44, time: T0 + 3000 }));
+    const edge = filter.push(fixAt({ north: 30, accuracy: 50, time: T0 + 3000 }));
     assert.equal(edge.accepted, true);
 
     // A cell-tower position is still refused.
-    const cell = filter.push(fixAt({ north: 40, accuracy: 60, time: T0 + 4000 }));
+    const cell = filter.push(fixAt({ north: 40, accuracy: 51, time: T0 + 4000 }));
     assert.equal(cell.accepted, false);
     assert.equal(cell.reason, 'accuracy');
   });
@@ -397,21 +412,56 @@ try {
     );
   });
 
-  await check('a lateral spike on a straight road is rejected', () => {
+  await check('a sideways jitter is no longer rejected as a lateral spike', () => {
     const filter = createGpsFilter('cycling');
     filter.push(fixAt({ time: T0 }));
     for (let i = 1; i <= 5; i += 1) {
       filter.push(fixAt({ north: i * 10, time: T0 + i * 1000 }));
     }
 
-    // 20 m sideways in one second at 36 km/h: a reflected-signal artefact.
-    const spike = filter.push(fixAt({ north: 55, east: 20, time: T0 + 6000 }));
-    assert.equal(spike.accepted, false);
-    assert.equal(spike.reason, 'lateral');
+    // 20 m sideways in one second at 36 km/h: 74 km/h implied, below the
+    // cycling spike limit, so the fix is kept instead of locking the track.
+    const side = filter.push(fixAt({ north: 55, east: 20, time: T0 + 6000 }));
+    assert.equal(side.accepted, true);
+    assert.equal(side.reason, null);
 
-    // The road itself continues, so the next real fix is kept.
-    const next = filter.push(fixAt({ north: 60, east: 1, time: T0 + 7000 }));
+    const next = filter.push(fixAt({ north: 60, east: 21, time: T0 + 7000 }));
     assert.equal(next.accepted, true);
+  });
+
+  await check('a valid fix after a >15 s gap becomes the new reference', () => {
+    assert.equal(GPS_SPIKE_MAX_GAP_SECONDS, 15);
+
+    const filter = createGpsFilter('cycling');
+    filter.push(fixAt({ time: T0 }));
+
+    // 600 m in 10 s is 216 km/h: a spike inside the short window.
+    const spike = filter.push(fixAt({ north: 600, time: T0 + 10000 }));
+    assert.equal(spike.accepted, false);
+    assert.equal(spike.reason, 'spike');
+
+    // The same jump after a 20 s signal gap is a lost lock, not a teleport.
+    const target = fixAt({ north: 600, time: T0 + 20000 });
+    const afterGap = filter.push(target);
+    assert.equal(afterGap.accepted, true);
+    assert.equal(afterGap.reason, null);
+
+    // Accepted untouched: no EMA pull back toward the pre-gap point.
+    const gapOffset = turfDistance(
+      [afterGap.point.lng, afterGap.point.lat],
+      [target.lng, target.lat],
+      { units: 'meters' },
+    );
+    assert.ok(
+      gapOffset < 0.5,
+      `the gap fix was smoothed ${gapOffset.toFixed(2)} m away from the measurement`,
+    );
+
+    // Recording continues normally, with no consecutive lock-out.
+    const next = filter.push(fixAt({ north: 610, time: T0 + 21000 }));
+    assert.equal(next.accepted, true);
+    assert.equal(next.reason, null);
+    assert.equal(filter.points.length, 3);
   });
 
   await check('auto-pause resumes by itself when Android reports speed null', () => {

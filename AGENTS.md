@@ -79,22 +79,22 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   (`RoutesSubTab`), and AppShell gates map taps to the `Rute Saya` sub-tab.
   `CuratedRouteList` validates the coordinates on every follow/save (toast "Koordinat rute
   tidak valid") and wraps the cards in an error boundary.
-- `src/lib/gpsFilter.ts` — the recording pipeline: an **adaptive** accuracy gate (`25 m`
-  before the initial lock and while standing still, `45 m` while moving so a phone in a
-  jacket pocket keeps recording; cell/Wi-Fi fixes at 50–100 m are still refused), spike
+- `src/lib/gpsFilter.ts` — the recording pipeline: a single 50 m accuracy gate (a 30–45 m
+  jacket-pocket fix is recorded; cell/Wi-Fi positions above 50 m are refused), spike
   rejection at 90 km/h cycling / 35 run / 20 walk-hike (implied speed over a 1 s floor plus
-  an absolute jump cap inside 2 s), a lateral-spike gate (>75° turn with >12 m of cross-track
-  offset at speed is multipath, not a road), a 3 m drift gate while standing still, then a
-  predictor–corrector smoother: the last smoothed velocity is extrapolated (damped 0.5, capped
-  at 4 s / 40 m) and the measurement is blended in with `smoothingAlpha` (0.4 → 0.9, weighted
-  by `coords.accuracy`, so a 40 m fix is smoothed harder than a 5 m one). Altitudes go
-  through a 5-fix average and `smoothedElevationGain` sums only steps beyond a 2.5 m
-  deadband, so a flat road adds no climb. The rejected accuracy fix never becomes the speed
-  reference, otherwise one cell fix would read as a 700 km/h jump. When `coords.speed` is
-  `null` **or 0** the speed is measured from net displacement (min of a 1 s and a 3 s window,
-  before the drift gate) — Android reports 0 both for "standing" and "no Doppler", and this
-  is what lets auto-pause notice a restart. `GpsFilterResult.instantSpeedKmh` is the
-  unsmoothed value the state machine consumes; `speedKmh` is the smoothed one for the HUD.
+  an absolute jump cap inside 2 s) applied **only when `dt <= 15 s`**. A longer gap is a lost
+  signal, not a teleport: the first valid fix afterwards is accepted untouched as the new
+  reference, so a tunnel or a pocket cannot lock the rest of the track. There is no lateral
+  gate, no drift gate and no predictor-corrector, so consecutive fixes are never blocked.
+  A light accuracy-weighted EMA (`smoothingAlpha` 0.25 → 0.95) follows corners and smooths a
+  pocket fix harder than a clean one. Altitudes go through a 5-fix average and
+  `smoothedElevationGain` sums only steps beyond a 2.5 m deadband, so a flat road adds no
+  climb. The rejected accuracy fix never becomes the speed reference, otherwise one cell fix
+  would read as a 700 km/h jump. When `coords.speed` is `null` **or 0** the speed is measured
+  from net displacement (min of a 1 s and a 3 s window) — Android reports 0 both for "standing"
+  and "no Doppler", and this is what lets auto-pause notice a restart.
+  `GpsFilterResult.instantSpeedKmh` is the unsmoothed value the state machine consumes;
+  `speedKmh` is the smoothed one for the HUD.
   `cleanupRecordedPolyline` collapses a stationary tail (45 s inside a 12 m cluster) and runs
   an RDP pass at 1.5 m when *Selesai & Simpan* is pressed; corners deviate far more and are
   kept. `createAutoPauseTracker` is the pure state machine: below 2.5 km/h (bike) or 1.5
@@ -239,10 +239,11 @@ dev server before building, and delete `.next/` before restarting it afterwards.
 
 - `android/app/src/main/java/com/allmova/app/AllmovaTrackingService.java` — foreground
   service (`allmova_tracking_channel`, id 1001) that holds a `PARTIAL_WAKE_LOCK` while a
-  recording runs **and** owns its own high-accuracy location request (API 31+:
-  `LocationRequest` with `QUALITY_HIGH_ACCURACY`, 1 s interval, 500 ms fastest, zero batching
-  delay; older releases: `GPS_PROVIDER` + `NETWORK_PROVIDER` at 1 s). Cached fixes (older than
-  30 s) and anything worse than 100 m are dropped. Started/stopped from the
+  recording runs **and** owns a Google `FusedLocationProviderClient`
+  (`play-services-location:21.3.0`) request: `PRIORITY_HIGH_ACCURACY`, 1 s interval, 500 ms
+  fastest, zero batching delay, callbacks on a dedicated `HandlerThread`. Fused is the same
+  engine Strava uses and keeps the stream alive with the screen locked in a pocket. Cached
+  fixes (older than 30 s) and anything worse than 100 m are dropped. Started/stopped from the
   `AllmovaTrackingPlugin` (`startTrackingService` / `stopTrackingService`), which is
   registered in `MainActivity.onCreate` before `super.onCreate`.
 - `android/app/src/main/java/com/allmova/app/GpsFixBuffer.java` — every fix the service
@@ -304,14 +305,15 @@ dev server before building, and delete `.next/` before restarting it afterwards.
 npm run test:subscription   # plan state + Postgres timestamp parsing (scripts/subscription-plan.test.mjs)
 npm run test:gpx            # GPX parser + generator (scripts/gpx.test.mjs)
 npm run test:ota            # OTA download path (scripts/ota-updater.test.mjs)
-npm run test:gps            # filter, adaptive gate, wall-clock clock, auto-pause (scripts/gps-filter.test.mjs)
+npm run test:gps            # filter, 50 m gate, gap-safe spike, wall-clock clock, auto-pause (scripts/gps-filter.test.mjs)
+npm run test:power          # cycling power estimate clamp + gap/spike handling (scripts/power-estimate.test.mjs)
 npm run test:announcements  # bell data mapping + unread badge (scripts/announcements.test.mjs)
 npm test                    # all of the above
 ```
 
 All of them transpile the real `src/lib/*.ts` with the `typescript` package and stub only the
 platform boundary (Supabase client factory / Capacitor bridge). The GPX tests need no stub:
-the parser avoids `DOMParser` on purpose. The GPS tests import `@turf/turf` from the
+the parser avoids `DOMParser` on purpose. The GPS and power tests import `@turf/turf` from the
 transpiled copy in `/tmp`, so the harness pins that specifier to `import.meta.resolve`.
 
 ## Security audit

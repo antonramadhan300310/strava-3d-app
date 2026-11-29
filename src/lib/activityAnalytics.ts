@@ -15,6 +15,13 @@ const AIR_DENSITY = 1.225;
 const DEFAULT_TOTAL_MASS_KG = 78;
 const ROLLING_RESISTANCE = 0.005;
 const DRAG_AREA_M2 = 0.35;
+/** No human sustains more than this; anything above is a GPS artefact. */
+const MAX_POWER_WATTS = 1500;
+/** A longer gap is a lost signal, not a power sample. */
+const MAX_POWER_SEGMENT_GAP_SECONDS = 30;
+/** Speeds outside this range come from a teleporting fix, not a bike. */
+const MIN_POWER_SPEED_MPS = 0.5;
+const MAX_POWER_SPEED_MPS = 25;
 
 const MATCH_RADIUS_METERS = 150;
 const MATCH_DISTANCE_TOLERANCE = 0.1;
@@ -299,19 +306,25 @@ function estimateCyclingPower(track: TrackModel): number | null {
     const seconds = points[i].time - points[i - 1].time;
     const segment = points[i].distance - points[i - 1].distance;
     if (!(seconds > 0) || !(segment > 0)) continue;
+    // A gap in the track (tunnel, pocket, dead zone) makes the segment an
+    // average over the outage, so its instantaneous power is meaningless.
+    if (seconds > MAX_POWER_SEGMENT_GAP_SECONDS) continue;
 
     const speed = segment / seconds;
+    if (!(speed >= MIN_POWER_SPEED_MPS) || speed > MAX_POWER_SPEED_MPS) continue;
+
     const grade = gradeOf(segment, points[i].ele - points[i - 1].ele);
     const gravity = DEFAULT_TOTAL_MASS_KG * GRAVITY * grade;
     const rolling =
       ROLLING_RESISTANCE * DEFAULT_TOTAL_MASS_KG * GRAVITY * Math.cos(Math.atan(grade));
     const drag = 0.5 * AIR_DENSITY * DRAG_AREA_M2 * speed * speed;
-    energy += Math.max(0, speed * (gravity + rolling + drag)) * seconds;
+    const watts = clamp(speed * (gravity + rolling + drag), 0, MAX_POWER_WATTS);
+    energy += watts * seconds;
     elapsed += seconds;
   }
 
   if (!(elapsed > 0)) return null;
-  return Math.round(energy / elapsed);
+  return Math.round(clamp(energy / elapsed, 0, MAX_POWER_WATTS));
 }
 
 export function computeGAP(activity: ActivityRecord): GradeAdjustedSummary {

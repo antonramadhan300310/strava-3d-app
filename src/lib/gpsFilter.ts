@@ -1,32 +1,13 @@
 import { distance as turfDistance } from '@turf/turf';
-import {
-  MAX_ACCURACY_METERS,
-  MIN_MOVEMENT_METERS,
-  type AcceptedPoint,
-} from './metrics';
+import type { AcceptedPoint } from './metrics';
 import type { ActivityType } from './valhalla';
 
 /**
- * Accuracy required before the first point is locked in. A satellite fix of
- * this quality is what anchors the start of the track.
+ * A fix with a worse horizontal uncertainty is a cell/Wi-Fi position, not a
+ * satellite one. Everything up to this limit is usable, including the 30–45 m
+ * fixes a phone reports from inside a jacket pocket.
  */
-export const GPS_INITIAL_LOCK_ACCURACY_METERS = MAX_ACCURACY_METERS;
-/** Kept as the historical name: the strict (stationary) gate. */
-export const GPS_ACCURACY_LIMIT_METERS = GPS_INITIAL_LOCK_ACCURACY_METERS;
-
-/**
- * Adaptive ceiling while the athlete is moving.
- *
- * A phone inside a jacket pocket, under trees or between houses loses satellite
- * lock and reports 30–45 m of uncertainty while still being perfectly usable;
- * dropping those fixes used to end the track mid-ride. Cell/Wi-Fi positions sit
- * far worse (50–100 m+) and are still refused, because they drag the line off
- * the road.
- */
-export const GPS_ACCURACY_LIMIT_MOVING_METERS = 45;
-
-/** Speed at which the adaptive gate opens to the moving ceiling. */
-const MOVING_GATE_SPEED_KMH = 3;
+export const GPS_ACCURACY_LIMIT_METERS = 50;
 
 /**
  * Instantaneous speed that only a coordinate spike can reach. Real movement is
@@ -39,7 +20,14 @@ const SPIKE_SPEED_KMH: Record<ActivityType, number> = {
   hike: 20,
 };
 
-/** A jump measured over less than this is judged by its distance alone. */
+/**
+ * A jump is judged by its implied speed only across a short interval. A longer
+ * gap is a lost signal (tunnel, pocket, dead zone), not a teleport: the first
+ * valid fix afterwards becomes the new reference instead of being rejected.
+ */
+export const GPS_SPIKE_MAX_GAP_SECONDS = 15;
+
+/** A jump measured over less than this is also judged by its distance alone. */
 const SPIKE_WINDOW_MS = 2000;
 
 /** Below this speed the session is considered standing still. */
@@ -59,31 +47,10 @@ const AUTO_PAUSE_RESUME_MARGIN_KMH = 1;
 /** Weight of the newest fix in the speed average; 1 Hz fixes settle in ~2 s. */
 const SPEED_SMOOTHING = 0.4;
 
-/** Position smoothing: the floor keeps the line calm, the ceiling keeps corners. */
-const BASE_POSITION_ALPHA = 0.4;
-const MAX_POSITION_ALPHA = 0.9;
-
-/**
- * How much of the constant-velocity extrapolation the predictor trusts.
- *
- * The predictor supplies where the athlete *should* be given the last heading
- * and speed; the correction step then blends the measurement in with a gain
- * weighted by its accuracy. On a straight line the prediction matches, so the
- * gain stays low and jitter is damped; at a corner the innovation is large, so
- * the gain rises and the turn is followed instead of being cut.
- */
-const VELOCITY_PREDICTION_WEIGHT = 0.5;
-const MAX_PREDICTION_SECONDS = 4;
-const MAX_PREDICTION_METERS = 40;
-
-/**
- * A sudden sideways excursion at speed is a multipath artefact (a reflected
- * satellite signal between buildings or under a flyover), not a real move: a
- * road never turns 75° and 12 m sideways in one second.
- */
-const LATERAL_TURN_DEGREES = 75;
-const LATERAL_SPIKE_MIN_SPEED_KMH = 8;
-const LATERAL_SPIKE_MIN_METERS = 12;
+/** Light EMA: a good fix is trusted more than a pocket fix, corners are followed. */
+const BASE_POSITION_ALPHA = 0.25;
+const GOOD_ACCURACY_ALPHA = 0.45;
+const MAX_POSITION_ALPHA = 0.95;
 
 /**
  * Android reports `speed = 0` both for a standing phone and when the Doppler
@@ -120,7 +87,7 @@ export type GpsFix = {
   time: number;
 };
 
-export type GpsFilterReason = 'accuracy' | 'stale' | 'spike' | 'lateral' | 'distance';
+export type GpsFilterReason = 'accuracy' | 'stale' | 'spike';
 
 export type GpsFilterResult = {
   accepted: boolean;
@@ -159,85 +126,28 @@ export function autoPauseSpeedKmh(activityType: ActivityType): number {
   return AUTO_PAUSE_SPEED_KMH[activityType] ?? AUTO_PAUSE_SPEED_KMH.cycling;
 }
 
-/**
- * Accuracy the gate accepts for the current situation: the strict limit before
- * the first lock and while standing still, the relaxed one while moving.
- */
-export function accuracyLimitMeters(speedKmh: number, locked: boolean): number {
-  if (!locked) return GPS_INITIAL_LOCK_ACCURACY_METERS;
-  return speedKmh >= MOVING_GATE_SPEED_KMH
-    ? GPS_ACCURACY_LIMIT_MOVING_METERS
-    : GPS_INITIAL_LOCK_ACCURACY_METERS;
-}
-
 function metersBetween(a: { lng: number; lat: number }, b: { lng: number; lat: number }): number {
   return turfDistance([a.lng, a.lat], [b.lng, b.lat], { units: 'meters' });
 }
 
-/** Local planar offset in metres, valid over the few hundred metres of a fix pair. */
-function offsetMeters(
-  origin: { lng: number; lat: number },
-  point: { lng: number; lat: number },
-): { east: number; north: number } {
-  const metersPerDegLng = METERS_PER_DEG_LAT * Math.cos((origin.lat * Math.PI) / 180);
-  return {
-    east: (point.lng - origin.lng) * metersPerDegLng,
-    north: (point.lat - origin.lat) * METERS_PER_DEG_LAT,
-  };
-}
-
-function shiftMeters(
-  point: { lng: number; lat: number },
-  east: number,
-  north: number,
-): { lng: number; lat: number } {
-  const metersPerDegLng = METERS_PER_DEG_LAT * Math.cos((point.lat * Math.PI) / 180);
-  return {
-    lng: point.lng + east / metersPerDegLng,
-    lat: point.lat + north / METERS_PER_DEG_LAT,
-  };
-}
-
-function bearingDegrees(
-  a: { lng: number; lat: number },
-  b: { lng: number; lat: number },
-): number {
-  const { east, north } = offsetMeters(a, b);
-  if (east === 0 && north === 0) return 0;
-  return ((Math.atan2(east, north) * 180) / Math.PI + 360) % 360;
-}
-
-function angleBetweenBearings(a: number, b: number): number {
-  const delta = Math.abs(((a - b) % 360) + 360) % 360;
-  return delta > 180 ? 360 - delta : delta;
-}
-
-/** Perpendicular distance of `point` from the line through `a` and `b`. */
-function crossTrackMeters(
-  point: { lng: number; lat: number },
-  a: { lng: number; lat: number },
-  b: { lng: number; lat: number },
-): number {
-  const p = offsetMeters(a, point);
-  const q = offsetMeters(a, b);
-  const length = Math.hypot(q.east, q.north);
-  if (length < 1e-6) return Math.hypot(p.east, p.north);
-  return Math.abs(p.east * q.north - p.north * q.east) / length;
-}
-
 /**
- * Exponential moving average weight for a new fix.
+ * Light exponential moving average weight for a new fix.
  *
- * A fix that sits close to the predicted position is mostly noise, so it gets a
- * small weight. A fix far from it (relative to the reported accuracy) is real
- * movement — a corner or a sprint — and is followed almost exactly, so sharp
- * turns are not cut. A poor accuracy widens `noise`, which lowers the gain and
- * therefore smooths a jacket-pocket fix harder.
+ * A fix close to the last accepted point is mostly jitter, so it gets a smaller
+ * weight. A fix far away relative to its reported accuracy is real movement — a
+ * corner or a sprint — and is followed almost exactly, so turns are not cut.
+ * A poor accuracy lowers the base weight, which smooths a jacket-pocket fix
+ * harder than a clean satellite one.
  */
 export function smoothingAlpha(offsetMeters: number, accuracyMeters: number): number {
-  const noise = Number.isFinite(accuracyMeters) ? Math.max(accuracyMeters, 1) : MAX_ACCURACY_METERS;
-  const ratio = Math.min(2, Math.max(0, offsetMeters / noise));
-  const alpha = BASE_POSITION_ALPHA + (MAX_POSITION_ALPHA - BASE_POSITION_ALPHA) * (ratio / 2);
+  const accuracy = Number.isFinite(accuracyMeters)
+    ? Math.min(Math.max(accuracyMeters, 1), GPS_ACCURACY_LIMIT_METERS)
+    : GPS_ACCURACY_LIMIT_METERS;
+  const quality =
+    1 - (accuracy - 1) / Math.max(1, GPS_ACCURACY_LIMIT_METERS - 1);
+  const base = BASE_POSITION_ALPHA + (GOOD_ACCURACY_ALPHA - BASE_POSITION_ALPHA) * quality;
+  const ratio = Math.min(2, Math.max(0, offsetMeters / accuracy)) / 2;
+  const alpha = base + (MAX_POSITION_ALPHA - base) * ratio;
   return Math.min(MAX_POSITION_ALPHA, Math.max(BASE_POSITION_ALPHA, alpha));
 }
 
@@ -379,12 +289,12 @@ function toFix(point: AcceptedPoint): GpsFix {
 }
 
 /**
- * Accuracy gate → stale check → spike rejection → lateral spike rejection →
- * speed → drift gate → predictor-corrector smoothing.
+ * Accuracy gate → stale check → gap-safe spike rejection → speed →
+ * accuracy-weighted EMA → elevation smoothing.
  *
- * The speed is derived before the drift gate and returned even for a rejected
- * fix, because auto-pause must still see that a stationary phone is stationary
- * (its fixes are dropped by the drift gate) and that it started moving again.
+ * The speed is derived even when the position is later rejected, because
+ * auto-pause must still see that a stationary phone is stationary and that it
+ * started moving again.
  */
 export function createGpsFilter(activityType: ActivityType = 'cycling'): GpsFilter {
   let currentType = activityType;
@@ -453,114 +363,59 @@ export function createGpsFilter(activityType: ActivityType = 'cycling'): GpsFilt
       instantSpeedKmh: measuredKmh,
     });
 
-    const reportedKmh =
-      fix.speed !== null && Number.isFinite(fix.speed) && fix.speed > 0 ? fix.speed * 3.6 : 0;
-
-    // "Moving" for the adaptive gate: a reported speed, the filtered speed, or
-    // simply the distance covered since the last accepted point. The last one
-    // matters right after the initial lock, when no speed estimate exists yet.
-    let approachKmh = 0;
-    if (lastAcceptedRaw) {
-      const seconds = (fix.time - lastAcceptedRaw.time) / 1000;
-      if (seconds > 0) {
-        approachKmh = (metersBetween(lastAcceptedRaw, fix) / Math.max(seconds, 0.5)) * 3.6;
-      }
-    }
-
-    const limit = accuracyLimitMeters(
-      Math.max(speedKmh, reportedKmh, approachKmh),
-      lastAcceptedRaw !== null,
-    );
-
-    // A cell/Wi-Fi position is not used for anything, not even as the speed
-    // reference: a fix 200 m off the road would read as a 700 km/h jump.
-    if (!Number.isFinite(fix.accuracy) || fix.accuracy > limit) {
+    // Pocket-friendly accuracy gate: only a real cell/Wi-Fi position (worse
+    // than 50 m) is refused. A 30–45 m fix from inside a jacket is recorded.
+    if (!Number.isFinite(fix.accuracy) || fix.accuracy > GPS_ACCURACY_LIMIT_METERS) {
       return reject('accuracy');
     }
     if (lastAcceptedRaw && fix.time <= lastAcceptedRaw.time) {
       return reject('stale');
     }
 
+    // A long gap means the signal was lost, not that the athlete teleported.
+    // The first valid fix afterwards is accepted untouched as the new reference,
+    // so one tunnel or one pocket cannot blind the rest of the ride.
+    let gapReset = false;
     if (lastAcceptedRaw) {
       const seconds = (fix.time - lastAcceptedRaw.time) / 1000;
-      const moved = metersBetween(lastAcceptedRaw, fix);
-      const spikeLimit = spikeSpeedLimitKmh(currentType);
+      gapReset = seconds > GPS_SPIKE_MAX_GAP_SECONDS;
+      if (!gapReset) {
+        const moved = metersBetween(lastAcceptedRaw, fix);
+        const spikeLimit = spikeSpeedLimitKmh(currentType);
 
-      // Compare over the elapsed time with a one-second floor, so a burst of
-      // fixes a few hundred milliseconds apart is not read as a rocket.
-      const implied = (moved / Math.max(seconds, 1)) * 3.6;
-      if (implied > spikeLimit) return reject('spike');
+        // Compare over the elapsed time with a one-second floor, so a burst of
+        // fixes a few hundred milliseconds apart is not read as a rocket.
+        const implied = (moved / Math.max(seconds, 1)) * 3.6;
+        if (implied > spikeLimit) return reject('spike');
 
-      // A jump inside the spike window must also fit the distance the sport can
-      // physically cover in that time, even when the timestamps are close.
-      if (seconds * 1000 <= SPIKE_WINDOW_MS && moved > (spikeLimit / 3.6) * 2) {
-        return reject('spike');
-      }
-
-      // Lateral spike: a hard sideways excursion at speed that no road makes.
-      const beforeLast = accepted[accepted.length - 2];
-      if (beforeLast && speedKmh >= LATERAL_SPIKE_MIN_SPEED_KMH) {
-        const turn = angleBetweenBearings(
-          bearingDegrees(beforeLast, lastAcceptedRaw),
-          bearingDegrees(lastAcceptedRaw, fix),
-        );
-        const lateral = crossTrackMeters(fix, beforeLast, lastAcceptedRaw);
-        const threshold = Math.max(LATERAL_SPIKE_MIN_METERS, fix.accuracy * 2.5);
-        if (turn > LATERAL_TURN_DEGREES && lateral > threshold) {
-          return reject('lateral');
+        // A jump inside the spike window must also fit the distance the sport
+        // can physically cover in that time, even when timestamps are close.
+        if (seconds * 1000 <= SPIKE_WINDOW_MS && moved > (spikeLimit / 3.6) * 2) {
+          return reject('spike');
         }
       }
     }
 
     // Past the gates the fix is a plausible position, so it becomes the
-    // reference for the next speed reading (drift-rejected fixes included:
-    // standing still is exactly what auto-pause needs to observe).
+    // reference for the next speed reading.
     const instant = instantSpeedKmh(fix);
     measuredKmh = instant;
     if (instant !== null) {
       speedKmh =
-        speedKmh === 0 ? instant : speedKmh * (1 - SPEED_SMOOTHING) + instant * SPEED_SMOOTHING;
+        speedKmh === 0 || gapReset
+          ? instant
+          : speedKmh * (1 - SPEED_SMOOTHING) + instant * SPEED_SMOOTHING;
     }
     rememberRaw(fix);
-
-    if (lastAcceptedRaw && metersBetween(lastAcceptedRaw, fix) < MIN_MOVEMENT_METERS) {
-      return reject('distance');
-    }
 
     const previous = accepted[accepted.length - 1];
     let lng = fix.lng;
     let lat = fix.lat;
 
-    if (previous) {
-      // Predictor: carry the last smoothed velocity forward by the elapsed time
-      // (damped, and capped so a long background gap cannot fling the point).
-      let predicted = { lng: previous.lng, lat: previous.lat };
-      const older = accepted[accepted.length - 2];
-      if (older) {
-        const span = (previous.time - older.time) / 1000;
-        if (span > 0) {
-          const velocity = offsetMeters(older, previous);
-          const eastPerSecond = velocity.east / span;
-          const northPerSecond = velocity.north / span;
-          const horizon = Math.min(
-            Math.max(0, (fix.time - previous.time) / 1000),
-            MAX_PREDICTION_SECONDS,
-          );
-          let east = eastPerSecond * horizon * VELOCITY_PREDICTION_WEIGHT;
-          let north = northPerSecond * horizon * VELOCITY_PREDICTION_WEIGHT;
-          const magnitude = Math.hypot(east, north);
-          if (magnitude > MAX_PREDICTION_METERS) {
-            const scale = MAX_PREDICTION_METERS / magnitude;
-            east *= scale;
-            north *= scale;
-          }
-          predicted = shiftMeters(previous, east, north);
-        }
-      }
-
-      const alpha = smoothingAlpha(metersBetween(predicted, fix), fix.accuracy);
-      lng = predicted.lng + alpha * (fix.lng - predicted.lng);
-      lat = predicted.lat + alpha * (fix.lat - predicted.lat);
+    if (previous && !gapReset) {
+      const alpha = smoothingAlpha(metersBetween(previous, fix), fix.accuracy);
+      lng = previous.lng + alpha * (fix.lng - previous.lng);
+      lat = previous.lat + alpha * (fix.lat - previous.lat);
     }
 
     let ele: number | null = null;

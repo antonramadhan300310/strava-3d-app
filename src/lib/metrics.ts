@@ -3,21 +3,18 @@ import type { LngLat } from './polyline';
 
 /**
  * Fixes worse than this are too noisy to trust for distance and speed. Above
- * 25 m the phone is usually on a cell/Wi-Fi position rather than a satellite
- * one, which is what drags the line off the road under a flyover.
+ * 50 m the phone is on a cell/Wi-Fi position rather than a satellite one, which
+ * is what drags the line off the road under a flyover.
  *
- * This is the strict (initial lock / standing still) limit; while moving the
- * recording filter relaxes it to `GPS_ACCEPTABLE_ACCURACY_METERS` so a fix
- * taken with the phone in a jacket pocket is still recorded.
+ * The recording filter uses the same ceiling, so a 30–45 m fix taken with the
+ * phone inside a jacket pocket is still recorded.
  */
-export const MAX_ACCURACY_METERS = 25;
+export const MAX_ACCURACY_METERS = 50;
 /**
- * Accuracy that is still usable while moving. Must stay in step with
- * `GPS_ACCURACY_LIMIT_MOVING_METERS` in `gpsFilter.ts`.
+ * Accuracy that is still usable. Must stay in step with
+ * `GPS_ACCURACY_LIMIT_METERS` in `gpsFilter.ts`.
  */
-export const GPS_ACCEPTABLE_ACCURACY_METERS = 45;
-/** Minimum movement from the last accepted fix; below this is GPS jitter. */
-export const MIN_MOVEMENT_METERS = 3;
+export const GPS_ACCEPTABLE_ACCURACY_METERS = 50;
 /** Speed is reported as zero once no accepted fix has arrived for this long. */
 export const SPEED_STALE_MS = 5000;
 /** Below this speed pace is meaningless, so it renders as `--:--`. */
