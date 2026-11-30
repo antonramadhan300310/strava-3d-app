@@ -1,0 +1,173 @@
+# PRODUCT REQUIREMENTS DOCUMENT (PRD) — ALLMOVA
+
+> Dokumen ini adalah sumber kebenaran untuk **produk** (fitur, target pengguna, langganan, roadmap).
+> Status: sinkron dengan implementasi `main` per **30 November 2026**.
+> Dokumen teknis terkait: [ARCHITECTURE_AND_STACK.md](./ARCHITECTURE_AND_STACK.md) · [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) · [UX_AND_DESIGN.md](./UX_AND_DESIGN.md) · [MEMORY.md](./MEMORY.md).
+
+---
+
+## 1. Ringkasan Produk
+
+**ALLMOVA** adalah aplikasi pelacak aktivitas olahraga 3D untuk Android (dibungkus Capacitor dari
+web Next.js) yang dirancang untuk pemakaian pribadi. Aplikasi merekam jejak GPS secara stabil
+meskipun layar HP dikunci atau ponsel disimpan di kantong jaket, lalu memutar ulang rekaman dalam
+visualisasi peta 3D sinematik (*3D Flyover*), menyediakan perencana rute, ekspor/impor GPX, profil
+atlet dengan estimasi daya, serta langganan PRO.
+
+| Aspek | Nilai |
+| --- | --- |
+| Nama produk | **ALLMOVA** |
+| Package / App ID | `com.allmova.app` |
+| Platform utama | Android (Capacitor), Web (Next.js static export) |
+| Target perangkat | Android `minSdk 23` / `compileSdk 35` / `targetSdk 34` |
+| Bahasa UI | Bahasa Indonesia (kode & identifier: Inggris) |
+| Model bisnis | PRO berlangganan + trial 14 hari otomatis |
+| Domain bantuan | `https://allmova.vercel.app` |
+
+## 2. Target Pengguna
+
+- **Atlet & pesepeda personal** yang butuh perekaman GPS andal di background (layar mati).
+- **Pengguna yang menyiapkan rute** (sepeda, lari, jalan, hiking) sebelum berangkat.
+- **Pengguna yang suka berbagi** rekaman sinematik (video MP4 flyover, kartu gambar) dan file `.gpx`.
+- **Pengguna mandiri** yang ingin data pribadi (track, profil) terisolasi per akun di Supabase.
+
+## 3. Daftar Fitur Aktif
+
+### 3.1 Perekaman GPS & Background Tracking
+- Merekam aktivitas untuk empat mode: **Sepeda (cycling)**, **Lari (run)**, **Jalan (walking)**,
+  **Hiking (hike)**.
+- Mesin GPS native Android (`AllmovaTrackingService`) memakai **`FusedLocationProviderClient`**
+  Google dengan `PRIORITY_HIGH_ACCURACY`, interval 1 detik (fastest 500 ms, batching 0) dan
+  memegang `PARTIAL_WAKE_LOCK` + notifikasi persisten, sehingga rekaman tetap jalan saat layar
+  mati atau aplikasi di background.
+- Setiap fix disalin ke buffer native `GpsFixBuffer` (`allmova_gps_buffer.jsonl`) agar WebView yang
+  di-throttle/freeze tidak membuat lubang pada track.
+- Filter GPS di sisi web (`gpsFilter.ts`): gerbang akurasi **≤ 50 m**, penolakan spike
+  (*gap-safe*, hanya untuk `dt ≤ 15 s`), penghalusan EMA berbobot akurasi, dan *elevation deadband*
+  **2.5 m** agar jalan datar tidak menambah ketinggian palsu.
+- HUD live: durasi (berbasis *wall-clock*), jarak, kecepatan/pace, elevasi, dan garis jejak langsung.
+- Sesi bisa dipulihkan (*restore*) setelah aplikasi ditutup; backup sesi tersimpan lokal.
+
+### 3.2 Jeda Otomatis (Auto-Pause & Auto-Resume)
+- Saat kecepatan turun di bawah ambang (sepeda **2.5 km/j**, lari/jalan/hike **1.5 km/j**) selama
+  **5 detik**, sesi masuk fase **`auto-paused`**: timer berhenti, tetapi watcher GPS, foreground
+  service, dan wake lock tetap aktif.
+- Sesi **lanjut sendiri** ketika kecepatan melewati ambang + **1 km/j** (histeresis), tanpa perlu
+  menyentuh layar.
+- Fallback kecepatan dari **pergeseran neto** (jendela 1.5 s dan 3 s, ambil minimum) ketika
+  `coords.speed` bernilai `null` **atau 0** — Android melaporkan `0` baik saat diam maupun saat
+  Doppler tidak tersedia.
+- Toggle on/off tersimpan per-perangkat (`allmova_auto_pause_enabled_v1`, default aktif).
+- Banner status **JEDA OTOMATIS** berdesain kontras tinggi (lihat [UX_AND_DESIGN.md](./UX_AND_DESIGN.md)).
+
+### 3.3 Eksplorasi Rute, Ikuti Rute, & 3D Flyover
+- **Perencana rute (`Rute Saya`)**: ketuk waypoint di peta, pilih mode olahraga, dan pilih mode
+  routing **`snap`** (menempel jalan) atau **`offtrail`** (garis lurus geodesik).
+  - Routing `snap` memakai **Valhalla** (per-olahraga `costing`/`costing_options`) → fallback
+    **OSRM** → fallback garis geodesik yang di-densify. Elevasi dari Open-Meteo (≤ 80 sampel).
+- **Rekomendasi (`Rekomendasi`)**: feed rute kurasi admin dari tabel `curated_routes`
+  (filter olahraga + pencarian nama/kota, pratinjau polyline SVG mini). Aksi **Ikuti Rute** dan
+  **Simpan** (menyalin rute kurasi ke `activities` dengan `curated_route_id` untuk deteksi duplikat).
+- **Ikuti Rute (Follow Route)** dengan progres panduan; mesin follow dipakai ulang oleh rekaman.
+- **3D Flyover sinematik**: marker bergerak sepanjang rute, kamera mengikuti dengan `pitch 60`,
+  `zoom 14.2`, bearing look-ahead 450 m yang dihaluskan (`lerpBearing`), dan garis rute yang
+  ter-reveal bertahap. Kontrol Play/Pause, scrubber timeline, dan kecepatan putar (1×/2×/5×).
+- **Ekspor video MP4** flyover (khusus PRO) dan **kartu gambar** (poster/sticker) untuk dibagikan.
+- **Heatmap personal** (khusus PRO): intensitas rute yang sering dilewati (cyan → oranye → merah).
+- **Peta Satelit HD** (MapTiler, khusus PRO) di samping stack peta **OpenMap** bawaan
+  (OpenFreeMap + citra Esri + DEM AWS).
+
+### 3.4 Import & Export `.gpx`
+- **Impor** file `.gpx` (juga `.xml`/`*/*` karena Android kerap melaporkan GPX sebagai
+  `application/octet-stream`), batas 25 MB, parser toleran namespace yang membaca `<trkpt>`,
+  `<rtept>`, dan `<wpt>`.
+- **Ekspor** `.gpx` (GPX 1.1 dengan `trkpt` + `ele` + ekstensi `<allmova:*>`). Di Android, file
+  ditulis ke `Download/ALLMOVA` via MediaStore (API 29+) atau path legacy + media scan, dengan
+  fallback share sheet. Di web memakai `Blob` + `<a download>`.
+- **Bagikan** `.gpx` eksplisit ke Strava/WhatsApp lewat share sheet.
+
+### 3.5 Profil Atlet, Kalibrasi FTP, Zona Daya & Estimasi Power
+- **Profil Atlet** (`AthleteProfileSheet`): identitas, berat badan/sepeda, tipe sepeda
+  (road/gravel/mtb/tt/hybrid), FTP, dan batas zona daya yang bisa dikustomisasi.
+- **Zona daya model Coggan Z1–Z6** (Pemulihan, Daya Tahan, Tempo, Threshold, VO2 Max, Anaerobik)
+  dihitung dari FTP; batas bawah tiap zona bisa diubah (default `[0, 55, 75, 90, 105, 120]` % FTP).
+- **Kalibrasi FTP otomatis**: saran FTP = daya 20 menit terbaik sepanjang riwayat × **0.95**.
+- **Estimasi Power** (khusus sepeda) dari kecepatan GPS + kemiringan: fisika gravitasi, rolling
+  resistance, dan aerodinamika; di-clamp ke **0–1500 W**; menghasilkan Avg Power, Normalized Power
+  (jendela 30 s), W/kg, puncak 20 menit, Intensity Factor, TSS, dan histogram zona.
+- **RPE (1–10)** dan skor **Relative Effort** per aktivitas.
+- Data profil disimpan di `profiles` (kolom `rider_profile`, `personal_goals`) dan lokal.
+
+### 3.6 Sistem Langganan (PRO Trial 14 Hari · FREE · PRO)
+- **Akun baru otomatis mendapat PRO Trial 14 hari** (trigger `start_pro_trial` di database).
+- **FREE**: perekaman GPS, aktivitas, rute dasar, ekspor/impor GPX.
+- **PRO** membuka: Export Video 3D Flyover 60 detik, Heatmap Personal Vektor, GAP & Virtual Power
+  FTP, Splits & Personal Records, Training Log & Target tak terbatas, dan Peta Satelit HD MapTiler.
+- **Paket PRO**: Bulanan **Rp 25.000/bulan**, Tahunan **Rp 240.000/tahun** (hemat 20%).
+  Aktivasi dilakukan lewat admin (deep link WhatsApp dengan ringkasan paket & email akun).
+- **Owner** (`profiles.is_owner = true`) = PRO lifetime tanpa tanggal kedaluwarsa.
+- **Satu perangkat aktif** (*last login wins*): login di perangkat lain memaksa perangkat lama
+  keluar (modal `SessionKickedModal`). Percobaan kedaluwarsa trial memunculkan `TrialExpiredModal`.
+- Jam tepercaya (`server_now` dari RPC) mencegah manipulasi jam HP untuk memperpanjang trial.
+
+### 3.7 Notifikasi Broadcast dari Admin (Ikon Lonceng In-App)
+- Admin mempublikasikan pengumuman ke tabel `public.announcements` (`is_active`, terbaru dulu,
+  batas 20 baris). Tipe kartu: `info`, `warning`, `success`, `promo`.
+- Ikon **lonceng** muncul sebagai aksesori kanan-atas peta **dan** di header tab Activities; keduanya
+  berbagi satu `AnnouncementsContext` sehingga badge merah tidak pernah berbeda.
+- Panel notifikasi dirender lewat `createPortal` ke `document.body` pada `z-[9999]` sebagai
+  *top overlay* (tidak bisa tertindih `BottomNav` atau *stacking context* tab).
+- Daftar di-*fetch* saat akun terautentikasi dan di-*refresh* setiap panel dibuka; status "sudah
+  dibaca" disimpan per-akun.
+
+### 3.8 Tombol Panduan Penggunaan
+- Tombol **Panduan Penggunaan** di Profil Atlet mengarah ke
+  **`https://allmova.vercel.app/tutorial`**. Di native dibuka lewat Custom Tab
+  (`Browser.open`), di web lewat tab baru.
+
+### 3.9 Update Aplikasi via OTA (*Cek Pembaruan*)
+- Profil Atlet menampilkan versi native + versi bundle dan tombol **Cek Pembaruan**.
+- OTA menarik `version.json` dari bucket publik Supabase `ota-updates`, memverifikasi checksum
+  SHA-256, lalu mengunduh bundle `allmova-ota-1.3.<run>.zip` dan menawarkan reload. Detail alur
+  rilis ada di [ARCHITECTURE_AND_STACK.md](./ARCHITECTURE_AND_STACK.md#7-alur-rilis-ota-vs-build-apk-baru).
+
+## 4. Kebutuhan Non-Fungsional
+
+- **Ketahanan offline**: semua panggilan jaringan untuk langganan/OTA gagal dengan tenang; rekaman
+  offline disimpan lokal lalu diunggah otomatis saat online.
+- **Keamanan & privasi**: RLS per-akun di `activities`/`profiles`/`saved_routes`; penghapusan akun
+  mandiri (UU PDP) lewat `delete_own_account()`; tidak ada policy tulis klien ke konten editorial.
+- **Akurasi**: satu gerbang akurasi 50 m, tanpa gerbang lateral/drift yang memblokir fix berurutan.
+- **Kinerja peta**: `requestAnimationFrame` untuk flyover, pembaruan React state di-throttle ~16 Hz.
+
+## 5. Variabel Lingkungan
+
+| Variabel | Wajib | Fungsi |
+| --- | --- | --- |
+| `NEXT_PUBLIC_SUPABASE_URL` | Ya | URL project Supabase. Tanpa ini feed menampilkan "belum dikonfigurasi". |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Ya | Anon key Supabase. |
+| `NEXT_PUBLIC_MAPTILER_KEY` | Opsional | Mengaktifkan stack MapTiler (outdoor/hybrid + DEM). Tanpa ini jatuh ke gaya gelap datar / OpenMap. |
+| `NEXT_PUBLIC_OWNER_EMAIL` | Opsional | Email pemilik untuk jalur owner. |
+| `NEXT_PUBLIC_ADMIN_WHATSAPP` | Opsional | Nomor admin untuk aktivasi PRO via WhatsApp. |
+
+> Catatan: `NEXT_PUBLIC_ORS_API_KEY` lama **tidak lagi dipakai**; routing sekarang memakai
+> Valhalla/OSRM tanpa API key.
+
+## 6. Roadmap / Backlog Selanjutnya
+
+### Sedang berjalan / fokus terdekat
+- **Verifikasi lapangan APK baru** di kantong jaket dengan layar mati, dibandingkan langsung
+  dengan Strava (akurasi track, jarak, elevasi, dan konsumsi baterai).
+
+### Rencana berikutnya
+- **Peta Offline** — menyimpan tile vektor/DEM area terpilih agar perencanaan dan flyover tetap
+  berfungsi tanpa sinyal. Kandidat pendekatan: cache PMTiles/MBTiles di storage native + pilihan
+  wilayah unduhan. *(Belum diimplementasikan.)*
+- Peningkatan konsistensi elevasi antara DEM MapTiler dan AWS Terrarium.
+- Perluasan analitik (splits per kilometer yang lebih rinci, PR lintas jenis olahraga).
+
+## 7. Di Luar Cakupan (Non-Goals)
+
+- Multi-user sosial feed / komentar publik.
+- Integrasi langsung API Strava (saat ini hanya berbagi file `.gpx` lewat share sheet).
+- Dukungan iOS pada rilis ini.
