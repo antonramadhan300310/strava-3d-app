@@ -362,3 +362,47 @@ transpiled copy in `/tmp`, so the harness pins that specifier to `import.meta.re
   stops of a top-level `interpolate`/`step` instead of wrapping the expression in `['*', ...]`.
 - `ShareActivitySheet` and the video exporter both draw the watermark unconditionally — there
   is no Pro gate to re-add.
+
+## Documentation map & last-work memory
+
+The product/technical documentation lives in `docs/` and is kept in sync with `main`:
+
+- `docs/PRD.md` — product summary, target users, full active feature list, subscription
+  (PRO trial 14 days / FREE / PRO), roadmap (incl. planned Offline Map).
+- `docs/ARCHITECTURE_AND_STACK.md` — tech stack (actual map/DEM sources, routing, native GPS),
+  GPS recording pipeline diagram, and the strict **OTA vs new APK** release boundary
+  (JS/TS/CSS only → OTA; any `android/` change → new APK; `hasRecordingEngine()` backward-compat).
+- `docs/DATABASE_SCHEMA.md` — tables (`profiles`, `activities`, `curated_routes`,
+  `announcements`, optional `saved_routes`), Mermaid ERD, RPC/triggers, and RLS notes
+  (editorial tables are read-only for clients; admin panel writes via service role).
+- `docs/UX_AND_DESIGN.md` — colour/theme tokens, high-contrast outdoor **Option B** rules
+  (auto-pause banner `bg-amber-400` + `text-zinc-950`; map chips `bg-zinc-950/90`), and the
+  `z-[9999]` `createPortal` layering rule for the notification top overlay.
+- `docs/MEMORY.md` — chronological "last work" memory (what just shipped, lessons learned,
+  current status & next focus). Read this first in a fresh session.
+
+### Last-work memory (see `docs/MEMORY.md` for the full chronological log)
+
+Recently shipped and stable on `main`:
+
+- **Panduan Penggunaan** button → `https://allmova.vercel.app/tutorial` (`src/lib/tutorial.ts`;
+  native Custom Tab via `openTutorial()`).
+- **`public.announcements` broadcast + bell top overlay** — `announcements.ts`,
+  `AnnouncementsContext.tsx`, `NotificationBell.tsx`; bell on `MapView`'s `topRightAccessory`
+  and the Activities header, panel via `createPortal` to `document.body` at `z-[9999]`.
+- **Wall-clock `recordingClock.ts`** (`active = now - startedAt - pausedMs`) replacing a frozen
+  `setInterval` timer.
+- **Auto-Pause/Auto-Resume** with `coords.speed === null` (or 0) net-displacement fallback and
+  the high-contrast **Option B** banner.
+- **Native GPS engine** on `FusedLocationProviderClient` + `GpsFixBuffer` (`allmova_gps_buffer.jsonl`).
+- **`gpsFilter.ts`** simplified to a 50 m accuracy gate + gap-safe spike rejection (`dt <= 15 s`),
+  no lateral/drift gate that blocks consecutive fixes.
+- **Est. Power clamp 0–1500 W** (`powerAndEffort.ts`).
+
+Key lessons: raw `LocationManager` goes silent with the screen off → use `FusedLocationProviderClient`;
+a backgrounded WebView freezes `setInterval` → derive durations from `Date.now()`; an over-aggressive
+filter straight-lines the track after a gap → accept the first fix after a >15 s gap untouched; always
+run `./gradlew compileReleaseJavaWithJavac` before a PR that touches `android/`.
+
+Current focus: field-test the new APK in a jacket pocket with the screen off against Strava, then
+prepare the **Offline Map** feature.
