@@ -65,6 +65,16 @@ atlet dengan estimasi daya, serta langganan PRO.
   routing **`snap`** (menempel jalan) atau **`offtrail`** (garis lurus geodesik).
   - Routing `snap` memakai **Valhalla** (per-olahraga `costing`/`costing_options`) → fallback
     **OSRM** → fallback garis geodesik yang di-densify. Elevasi dari Open-Meteo (≤ 80 sampel).
+- **Pencarian tempat di perencana rute**: kotak cari menerima nama tempat/POI, alamat, **koordinat
+  tempel** (`-6.8915, 107.6107`, dengan spasi atau tanda kurung), dan **link Google Maps**
+  (`!3d!4d`, `/@lat,lng`, `?q`/`?ll`/`?destination`, label `/maps/place/<nama>/`). Koordinat/link
+  valid langsung muncul sebagai kartu instan ber-badge **Koordinat / Link Maps** tanpa memanggil
+  API; link pendek `maps.app.goo.gl` / `goo.gl/maps` diberi petunjuk salin koordinat.
+  - **Photon** (bbox Indonesia + bias pusat peta) sebagai mesin utama → fallback **Nominatim**
+    (`countrycodes=id`, `accept-language=id`, `viewbox`). Singkatan lokal dinormalisasi sebelum
+    dikirim (`Jl.`/`Jln.` → Jalan, `Komp.` → Komplek, `Gg.` → Gang, `Gn.` → Gunung,
+    `Kec.`/`Kab.`, `RSU`/`RSUD` → Rumah Sakit). Hasil diurutkan relevansi + jarak, dengan label
+    jarak (`2,4 km`) dan tombol **Tempel**.
 - **Rekomendasi (`Rekomendasi`)**: feed rute kurasi admin dari tabel `curated_routes`
   (filter olahraga + pencarian nama/kota, pratinjau polyline SVG mini). Aksi **Ikuti Rute** dan
   **Simpan** (menyalin rute kurasi ke `activities` dengan `curated_route_id` untuk deteksi duplikat).

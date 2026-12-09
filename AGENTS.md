@@ -44,6 +44,22 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   wins. Output is always GeoJSON `[lng, lat, ele]`. `isValidLngLat` / `isValidRouteCoordinates`
   guard every MapLibre call: `new LngLat()` throws above 90° latitude, which is what blanked
   the screen when a `[lat, lng]` row reached the map.
+- `src/lib/placeSearch.ts` + `src/lib/geocoding.ts` — route place search. `placeSearch` is the
+  pure, network-free layer: `resolvePlaceInput(raw)` returns an instant pasted coordinate
+  (`-6.8915, 107.6107`, space-separated or in parentheses, range-checked), a Google Maps URL
+  match (`!3d!4d` pin first, then `/@lat,lng`, then `?q`/`?ll`/`?destination`), a friendly
+  notice for short `maps.app.goo.gl` / `goo.gl/maps` links (no coordinates inside, CORS-blocked),
+  or a text query; `/maps/place/<name>/` becomes `"<name> (Google Maps)"`. It also expands the
+  Indonesian abbreviations people type (`Jl.`/`Jln.` → Jalan, `Komp.` → Komplek, `Gg.` → Gang,
+  `Gn.` → Gunung, `Kec.` → Kecamatan, `Kab.` → Kabupaten, `RSU`/`RSUD` → Rumah Sakit) and owns
+  `haversineMeters` + `formatDistanceMeters` (`2,4 km`). `geocoding.ts` does the network part:
+  Photon first with `bbox=95.0,-11.0,141.0,6.0` and `lat`/`lon` bias, 6 s timeout, then
+  Nominatim (`countrycodes=id`, `accept-language=id`, `viewbox` around the map centre);
+  results are de-duplicated, ranked by name relevance then distance, capped at 5 and carry a
+  distance label. `RouteSearchBar` debounces 300 ms with an `AbortController`, shows the instant
+  paste card (badge **Koordinat / Link Maps**) above the results, offers a Paste/X button, and
+  renders the dropdown in a `createPortal` (`z-[9998]`) so map controls and `BottomNav` cannot
+  cover it.
 - `src/lib/gpx.ts` — import/export of GPX. `parseGpx` is a DOM-free tolerant scanner (not
   `DOMParser`, so it also runs in the Node tests): it accepts any namespace prefix and reads
   `<trkpt>`, `<rtept>` and `<wpt>` (self-closing points included), then normalises through
@@ -322,6 +338,7 @@ npm run test:gps            # filter, 50 m gate, gap-safe spike, wall-clock cloc
 npm run test:power          # cycling power estimate clamp + gap/spike handling (scripts/power-estimate.test.mjs)
 npm run test:announcements  # bell data mapping + unread badge (scripts/announcements.test.mjs)
 npm run test:offline        # tile bbox/corridor, estimates, cap, PRO gate (scripts/offline-maps.test.mjs)
+npm run test:place          # coordinate/Maps-URL parsing, ID abbreviations, distance (scripts/place-search.test.mjs)
 npm test                    # all of the above
 ```
 
@@ -415,6 +432,11 @@ Recently shipped and stable on `main`:
 - **Offline Maps (PRO)** — `tileMath.ts`, `offlineMaps.ts`, `offlineMapStorage.ts`,
   `offlineAccess.ts`, `useOfflineMaps.ts`, `OfflineMapSheet.tsx`; native `Directory.Data`
   with IndexedDB fallback, `allmova://` tile protocol, area + route-corridor downloads.
+- **Route place search** — `placeSearch.ts` parses pasted coordinates and Google Maps links
+  (including a friendly short-link notice), expands Indonesian abbreviations; `geocoding.ts`
+  biases Photon to Indonesia (`bbox`) and the map centre, falls back to Nominatim, ranks by
+  relevance + distance and labels each row (`2,4 km`); `RouteSearchBar` shows the instant
+  **Koordinat / Link Maps** card, a Paste/X button and a portal dropdown.
 
 Key lessons: raw `LocationManager` goes silent with the screen off → use `FusedLocationProviderClient`;
 a backgrounded WebView freezes `setInterval` → derive durations from `Date.now()`; an over-aggressive
