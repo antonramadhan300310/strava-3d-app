@@ -15,6 +15,7 @@ import RouteBuilderOverlay, { type RoutesSubTab } from '@/components/RouteBuilde
 import ActivitiesPanel from '@/components/ActivitiesPanel';
 import ActivityDetail from '@/components/ActivityDetail';
 import MapProviderModal from '@/components/MapProviderModal';
+import OfflineMapSheet, { type OfflineRouteTarget } from '@/components/OfflineMapSheet';
 import OtaUpdateManager from '@/components/OtaUpdateManager';
 import AccountGuardModals from '@/components/AccountGuardModals';
 import NotificationBell from '@/components/NotificationBell';
@@ -34,6 +35,7 @@ import {
 import { guideToLngLat, toGuideRoute } from '@/lib/guideRoute';
 import { isValidRouteCoordinates } from '@/lib/routeCoordinates';
 import { readMapProvider, writeMapProvider, type MapProvider } from '@/lib/mapProvider';
+import { OFFLINE_MAP_PRO_REASON } from '@/lib/offlineAccess';
 import { isNativeApp, notifyAppReady } from '@/lib/otaUpdater';
 import { buildElevationProfile } from '@/lib/routePlannerEngine';
 import { isSupabaseConfigured, savePlannedRoute } from '@/lib/supabase';
@@ -94,6 +96,9 @@ function TrackerApp() {
   const [heatmapFocusToken, setHeatmapFocusToken] = useState(0);
   const [guideFitToken, setGuideFitToken] = useState(0);
   const [routesSubTab, setRoutesSubTab] = useState<RoutesSubTab>('mine');
+  const [offlineSheetOpen, setOfflineSheetOpen] = useState(false);
+  const [offlineInitialMode, setOfflineInitialMode] = useState<'area' | 'route'>('area');
+  const [offlineRoute, setOfflineRoute] = useState<OfflineRouteTarget | null>(null);
   const consumedFocusRef = useRef(0);
   const mapRef = useRef<MapViewHandle | null>(null);
   const guide = useGuideRoute();
@@ -123,6 +128,29 @@ function TrackerApp() {
     setPaywallReason(reason);
     setPaywallOpen(true);
   }, []);
+
+  const getMapBounds = useCallback(() => mapRef.current?.getBounds() ?? null, []);
+
+  const openOfflineArea = useCallback(() => {
+    setOfflineRoute(null);
+    setOfflineInitialMode('area');
+    setOfflineSheetOpen(true);
+  }, []);
+
+  const openOfflineRoute = useCallback((route: OfflineRouteTarget) => {
+    setOfflineRoute(route);
+    setOfflineInitialMode('route');
+    setOfflineSheetOpen(true);
+  }, []);
+
+  // The manager sits at z-[9999]; the paywall must not open underneath it.
+  const requireProFromOffline = useCallback(
+    (reason?: string) => {
+      setOfflineSheetOpen(false);
+      requirePro(reason ?? OFFLINE_MAP_PRO_REASON);
+    },
+    [requirePro],
+  );
 
   // A free account never lands on (or stays on) the Pro-only Routes tab.
   useEffect(() => {
@@ -343,6 +371,8 @@ function TrackerApp() {
           guideRoute={isRecord ? guideLngLat : null}
           guideFitToken={guideFitToken}
           topRightAccessory={<NotificationBell />}
+          onOpenOfflineMaps={openOfflineArea}
+          offlineMapsLocked={!isPro}
         />
       )}
 
@@ -374,6 +404,7 @@ function TrackerApp() {
           onSelectGuideRoute={followRoute}
           onClearGuideRoute={clearGuideRoute}
           onSessionEnd={clearGuideRoute}
+          onSaveOfflineRoute={openOfflineRoute}
         />
       )}
 
@@ -396,6 +427,7 @@ function TrackerApp() {
           onNotice={setNotice}
           onTrackUpdated={replaceActivity}
           onFollowRoute={followRoute}
+          onSaveOfflineRoute={openOfflineRoute}
         />
       )}
 
@@ -431,6 +463,20 @@ function TrackerApp() {
         reason={paywallReason}
         onClose={() => setPaywallOpen(false)}
       />
+
+      {provider && (
+        <OfflineMapSheet
+          open={offlineSheetOpen}
+          onClose={() => setOfflineSheetOpen(false)}
+          isPro={isPro}
+          onRequirePro={requireProFromOffline}
+          provider={provider}
+          getBounds={getMapBounds}
+          route={offlineRoute}
+          initialMode={offlineInitialMode}
+          onNotice={setNotice}
+        />
+      )}
     </main>
   );
 }

@@ -14,6 +14,7 @@ import {
   type BaseMapStyle,
 } from '@/lib/mapStyle';
 import { applyCleanAllmovaMapStyle } from '@/lib/mapStyleSanitizer';
+import { offlineRequestTransform, registerOfflineMapProtocol } from '@/lib/offlineMaps';
 import { drawRouteEndpointBadge, updateRouteEndpointMarkers } from '@/lib/routeEndpoints';
 import {
   FLYOVER_PITCH,
@@ -132,6 +133,7 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
     if (!containerRef.current || mapRef.current) return;
 
     const start = pathRef.current.coordinates[0];
+    registerOfflineMapProtocol();
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: initialMapStyle(providerRef.current),
@@ -145,6 +147,7 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
       // Without this the WebGL buffer is cleared after each frame and the
       // share poster captures an empty/black image on Android WebView.
       preserveDrawingBuffer: true,
+      transformRequest: (url, resourceType) => offlineRequestTransform(url, resourceType),
     });
     mapRef.current = map;
     map.touchZoomRotate.enableRotation();

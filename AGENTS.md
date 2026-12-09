@@ -141,6 +141,19 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   dashed, 2.6 px), keeps peak/camp/spring labels, and turns up hillshade/contours.
   Originals are snapshotted per map so switching sport restores the neutral style;
   `resetCleanAllmovaMapStyleSnapshots` clears them after `setStyle`.
+- `src/lib/tileMath.ts` + `src/lib/offlineMaps.ts` + `src/lib/offlineMapStorage.ts` +
+  `src/lib/offlineAccess.ts` + `src/hooks/useOfflineMaps.ts` + `src/components/OfflineMapSheet.tsx`
+  — PRO-only Offline Maps. `tileMath` turns a map bbox (z8–15) or a route polyline with a
+  ±1.5 km buffer into a de-duplicated tile list (cap 3,000, terrain only to z12) and estimates
+  the download size. `offlineMaps` resolves the live style's vector/raster sources, TileJSON,
+  glyph ranges, sprite and optional DEM, then downloads them through a 5-wide pool with 2
+  retries and an `AbortSignal`; `registerOfflineMapProtocol` + `offlineRequestTransform` route
+  `Tile`/`Glyph`/`Sprite*`/`Source`/`Style` requests through `allmova://`, serving stored bytes
+  first and falling back to the network. `offlineMapStorage` writes to `Directory.Data`
+  (`offline-maps/{regionId}/...` + `regions.json`) and falls back to IndexedDB on web/old APKs.
+  The sheet is a `createPortal` at `z-[9999]`; the map chip stays visible for FREE with a PRO
+  badge and the download action opens the paywall. Entry points: map chip, guide-route chip,
+  and `ActivityDetail` ("Simpan Peta Offline Rute Ini"). Tests: `npm run test:offline`.
 - `src/lib/shareCard.ts` — HTML5 Canvas renderer for the share images. `SHARE_SIZES` holds the
   `feed` (1080×1350) and `story` (1080×1920) presets that drive both preview and export, and
   two modes: `poster` (3D map frame + vignettes, stats, elevation chart) and `sticker`
@@ -308,6 +321,7 @@ npm run test:ota            # OTA download path (scripts/ota-updater.test.mjs)
 npm run test:gps            # filter, 50 m gate, gap-safe spike, wall-clock clock, auto-pause (scripts/gps-filter.test.mjs)
 npm run test:power          # cycling power estimate clamp + gap/spike handling (scripts/power-estimate.test.mjs)
 npm run test:announcements  # bell data mapping + unread badge (scripts/announcements.test.mjs)
+npm run test:offline        # tile bbox/corridor, estimates, cap, PRO gate (scripts/offline-maps.test.mjs)
 npm test                    # all of the above
 ```
 
@@ -368,7 +382,7 @@ transpiled copy in `/tmp`, so the harness pins that specifier to `import.meta.re
 The product/technical documentation lives in `docs/` and is kept in sync with `main`:
 
 - `docs/PRD.md` — product summary, target users, full active feature list, subscription
-  (PRO trial 14 days / FREE / PRO), roadmap (incl. planned Offline Map).
+  (PRO trial 14 days / FREE / PRO), roadmap.
 - `docs/ARCHITECTURE_AND_STACK.md` — tech stack (actual map/DEM sources, routing, native GPS),
   GPS recording pipeline diagram, and the strict **OTA vs new APK** release boundary
   (JS/TS/CSS only → OTA; any `android/` change → new APK; `hasRecordingEngine()` backward-compat).
@@ -398,6 +412,9 @@ Recently shipped and stable on `main`:
 - **`gpsFilter.ts`** simplified to a 50 m accuracy gate + gap-safe spike rejection (`dt <= 15 s`),
   no lateral/drift gate that blocks consecutive fixes.
 - **Est. Power clamp 0–1500 W** (`powerAndEffort.ts`).
+- **Offline Maps (PRO)** — `tileMath.ts`, `offlineMaps.ts`, `offlineMapStorage.ts`,
+  `offlineAccess.ts`, `useOfflineMaps.ts`, `OfflineMapSheet.tsx`; native `Directory.Data`
+  with IndexedDB fallback, `allmova://` tile protocol, area + route-corridor downloads.
 
 Key lessons: raw `LocationManager` goes silent with the screen off → use `FusedLocationProviderClient`;
 a backgrounded WebView freezes `setInterval` → derive durations from `Date.now()`; an over-aggressive
@@ -405,4 +422,4 @@ filter straight-lines the track after a gap → accept the first fix after a >15
 run `./gradlew compileReleaseJavaWithJavac` before a PR that touches `android/`.
 
 Current focus: field-test the new APK in a jacket pocket with the screen off against Strava, then
-prepare the **Offline Map** feature.
+validate the Offline Maps download size and offline rendering on a real device.

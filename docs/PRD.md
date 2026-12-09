@@ -102,7 +102,8 @@ atlet dengan estimasi daya, serta langganan PRO.
 - **Akun baru otomatis mendapat PRO Trial 14 hari** (trigger `start_pro_trial` di database).
 - **FREE**: perekaman GPS, aktivitas, rute dasar, ekspor/impor GPX.
 - **PRO** membuka: Export Video 3D Flyover 60 detik, Heatmap Personal Vektor, GAP & Virtual Power
-  FTP, Splits & Personal Records, Training Log & Target tak terbatas, dan Peta Satelit HD MapTiler.
+  FTP, Splits & Personal Records, Training Log & Target tak terbatas, Peta Satelit HD MapTiler,
+  dan **Peta Offline**.
 - **Paket PRO**: Bulanan **Rp 25.000/bulan**, Tahunan **Rp 240.000/tahun** (hemat 20%).
   Aktivasi dilakukan lewat admin (deep link WhatsApp dengan ringkasan paket & email akun).
 - **Owner** (`profiles.is_owner = true`) = PRO lifetime tanpa tanggal kedaluwarsa.
@@ -130,6 +131,21 @@ atlet dengan estimasi daya, serta langganan PRO.
 - OTA menarik `version.json` dari bucket publik Supabase `ota-updates`, memverifikasi checksum
   SHA-256, lalu mengunduh bundle `allmova-ota-1.3.<run>.zip` dan menawarkan reload. Detail alur
   rilis ada di [ARCHITECTURE_AND_STACK.md](./ARCHITECTURE_AND_STACK.md#7-alur-rilis-ota-vs-build-apk-baru).
+
+### 3.10 Peta Offline (PRO)
+- Chip **Peta Offline** (badge **PRO** untuk akun FREE) di layar peta membuka manager lewat
+  `createPortal` ke `document.body` pada `z-[9999]`.
+- Dua mode unduhan: **Area Ini** (bounding box layar, zoom 8–15) dan **Koridor Rute** (buffer
+  ±1,5 km di sepanjang polyline, tile di-deduplikasi). Toggle **Sertakan Kontur 3D** dibatasi
+  sampai zoom 12.
+- Estimasi jumlah tile/ukuran MB dan batas **3.000 tile** per region ditampilkan sebelum unduh;
+  antrean memakai 5 request paralel, progres real-time, tombol Batal, dan retry ringan.
+- Tile, style, glyph, sprite, TileJSON, dan DEM disimpan di `Directory.Data` native
+  (`offline-maps/...`) atau **IndexedDB** di web/APK lama. Protokol `allmova://` menyajikan tile
+  lokal lebih dulu lalu jatuh ke jaringan; indikator "Mode Offline" muncul saat koneksi putus.
+- Entry point kedua: tombol **Simpan Peta Offline Rute Ini** di Detail Rute/Record (guide route)
+  langsung mengisi koridor rute tersebut.
+- Akun FREE tetap melihat tombol, tetapi aksi unduh diarahkan ke paywall PRO.
 
 ## 4. Kebutuhan Non-Fungsional
 
@@ -160,9 +176,6 @@ atlet dengan estimasi daya, serta langganan PRO.
   dengan Strava (akurasi track, jarak, elevasi, dan konsumsi baterai).
 
 ### Rencana berikutnya
-- **Peta Offline** — menyimpan tile vektor/DEM area terpilih agar perencanaan dan flyover tetap
-  berfungsi tanpa sinyal. Kandidat pendekatan: cache PMTiles/MBTiles di storage native + pilihan
-  wilayah unduhan. *(Belum diimplementasikan.)*
 - Peningkatan konsistensi elevasi antara DEM MapTiler dan AWS Terrarium.
 - Perluasan analitik (splits per kilometer yang lebih rinci, PR lintas jenis olahraga).
 
