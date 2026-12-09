@@ -2,13 +2,16 @@
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
-import { Layers, LocateFixed, Mountain, Square } from 'lucide-react';
+import { Layers, LocateFixed, Mountain, Square, Download, WifiOff } from 'lucide-react';
 import { toLngLatEle, type LngLat, type LngLatEle } from '@/lib/polyline';
 import { gpsBadgeText, gpsQuality, type GpsQuality } from '@/lib/metrics';
 import { applySky } from '@/lib/mapSky';
 import { MAP_PROVIDER_LABELS, type MapProvider } from '@/lib/mapProvider';
 import { createActivityMarkerElement } from '@/lib/activityMarker';
 import type { ActivityType } from '@/lib/valhalla';
+import { registerOfflineMapProtocol, offlineRequestTransform } from '@/lib/offlineMaps';
+import { hasOfflineRegions } from '@/lib/offlineMapStorage';
+import type { Bounds } from '@/lib/tileMath';
 import {
   hasMaptilerKey,
   initialMapStyle,
@@ -68,6 +71,8 @@ export type MapViewHandle = {
   locate: () => void;
   getCenter: () => LngLat | null;
   getZoom: () => number;
+  /** Visible map bounds, used to size an Offline Maps download. */
+  getBounds: () => Bounds | null;
 };
 
 type Props = {
@@ -101,6 +106,10 @@ type Props = {
   guideFitToken?: number;
   /** Rendered above the map controls in the top-right column (the bell). */
   topRightAccessory?: React.ReactNode;
+  /** Opens the Offline Maps manager (PRO-gated inside). */
+  onOpenOfflineMaps?: () => void;
+  /** Shows the PRO badge on the Offline Maps chip for a FREE account. */
+  offlineMapsLocked?: boolean;
 };
 
 export type HeatmapLayers = {
@@ -150,6 +159,8 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
     guideRoute = null,
     guideFitToken = 0,
     topRightAccessory = null,
+    onOpenOfflineMaps,
+    offlineMapsLocked = false,
   },
   ref,
 ) {
@@ -180,6 +191,8 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
   const [locating, setLocating] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [autoFollow, setAutoFollow] = useState(followEnabled);
+  const [offline, setOffline] = useState(false);
+  const [hasSavedOffline, setHasSavedOffline] = useState(false);
   /** Provider+style currently handed to MapLibre, to avoid reloading on mount. */
   const appliedStyleRef = useRef(`${provider}:outdoor`);
 
@@ -200,8 +213,29 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
   }, [followEnabled]);
 
   useEffect(() => {
+    let cancelled = false;
+    setOffline(navigator.onLine === false);
+    void hasOfflineRegions().then((value) => {
+      if (!cancelled) setHasSavedOffline(value);
+    });
+    const goOnline = () => setOffline(false);
+    const goOffline = () => {
+      setOffline(true);
+      void hasOfflineRegions().then((value) => setHasSavedOffline(value));
+    };
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
+    registerOfflineMapProtocol();
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: initialMapStyle(providerRef.current),
@@ -210,6 +244,7 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
       pitch: PITCH_3D,
       bearing: 0,
       attributionControl: { compact: true },
+      transformRequest: (url, resourceType) => offlineRequestTransform(url, resourceType),
     });
 
     mapRef.current = map;
@@ -554,6 +589,17 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
 
   const getZoom = useCallback((): number => mapRef.current?.getZoom() ?? DEFAULT_ZOOM, []);
 
+  const getBounds = useCallback((): Bounds | null => {
+    const bounds = mapRef.current?.getBounds();
+    if (!bounds) return null;
+    return {
+      west: bounds.getWest(),
+      south: bounds.getSouth(),
+      east: bounds.getEast(),
+      north: bounds.getNorth(),
+    };
+  }, []);
+
   const fitCoordinates = useCallback((coordinates: (LngLat | LngLatEle)[]) => {
     const map = mapRef.current;
     if (!map) return;
@@ -623,8 +669,17 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
 
   useImperativeHandle(
     ref,
-    () => ({ flyTo, fitCoordinates, toggleDimension, toggleStyle, locate, getCenter, getZoom }),
-    [flyTo, fitCoordinates, toggleDimension, toggleStyle, locate, getCenter, getZoom],
+    () => ({
+      flyTo,
+      fitCoordinates,
+      toggleDimension,
+      toggleStyle,
+      locate,
+      getCenter,
+      getZoom,
+      getBounds,
+    }),
+    [flyTo, fitCoordinates, toggleDimension, toggleStyle, locate, getCenter, getZoom, getBounds],
   );
 
   useEffect(() => {
@@ -643,6 +698,12 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
         className="pointer-events-none absolute inset-x-0 top-0 flex flex-col items-center gap-2 px-4 pt-[calc(env(safe-area-inset-top)+1rem)]"
         aria-live="polite"
       >
+        {offline && (
+          <p className="flex items-center gap-1.5 rounded-full border border-amber-300/40 bg-amber-400/95 px-3 py-1.5 text-[11px] font-bold text-[#0D1112] shadow-lg">
+            <WifiOff size={13} />
+            {hasSavedOffline ? 'Mode Offline • peta tersimpan' : 'Mode Offline'}
+          </p>
+        )}
         {provider === 'maptiler' && !hasMaptilerKey && (
           <p className="rounded-full bg-amber-500/90 px-4 py-1.5 text-center text-xs font-medium text-slate-900 shadow-lg">
             NEXT_PUBLIC_MAPTILER_KEY belum diatur — peta dasar tidak dapat dimuat.
@@ -672,6 +733,23 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
 
       <div className="absolute right-3 top-[calc(env(safe-area-inset-top)+1rem)] flex flex-col items-end gap-3">
         {topRightAccessory}
+        {onOpenOfflineMaps && (
+          <button
+            type="button"
+            onClick={onOpenOfflineMaps}
+            aria-label="Buka Peta Offline"
+            title="Peta Offline"
+            className="flex h-9 items-center gap-1.5 rounded-full border border-white/15 bg-zinc-950/90 px-2.5 text-[10px] font-semibold text-white shadow-md backdrop-blur transition active:scale-95"
+          >
+            <Download size={14} />
+            Peta Offline
+            {offlineMapsLocked && (
+              <span className="rounded-full bg-[#B9F51E] px-1.5 py-0.5 text-[8px] font-bold text-[#0D1112]">
+                PRO
+              </span>
+            )}
+          </button>
+        )}
         <button
           type="button"
           onClick={onProviderBadgeClick}

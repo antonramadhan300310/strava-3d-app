@@ -20,6 +20,10 @@ const ESRI_ATTRIBUTION = 'Esri, Maxar, Earthstar Geographics';
 const AWS_TERRAIN_TILES =
   'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
 
+/** Exposed so Offline Maps can download the same DEM the live map renders. */
+export const OPEN_DATA_TERRAIN_TILE_TEMPLATE = AWS_TERRAIN_TILES;
+export const MAPTILER_TERRAIN_TILEJSON = MAPTILER_TERRAIN_URL;
+
 export const TERRAIN_EXAGGERATION = 1.5;
 
 export const FALLBACK_STYLE: StyleSpecification = {

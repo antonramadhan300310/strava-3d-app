@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bike,
+  Download,
   Eye,
   EyeOff,
   Footprints,
@@ -91,6 +92,8 @@ type Props = {
   onTrackUpdated: (activity: ActivityRecord) => void;
   /** Loads a planned route as the Follow Route guide and opens Record. */
   onFollowRoute?: (activity: ActivityRecord) => void;
+  /** Opens Offline Maps pre-filled with this route's corridor. */
+  onSaveOfflineRoute?: (route: { name: string; coordinates: [number, number][] }) => void;
 };
 
 type DetailTab = 'summary' | 'splits' | 'pr';
@@ -109,6 +112,7 @@ export default function ActivityDetail({
   onNotice,
   onTrackUpdated,
   onFollowRoute,
+  onSaveOfflineRoute,
 }: Props) {
   const { isPro, user } = useAuth();
   const mapRef = useRef<FlyoverMapHandle | null>(null);
@@ -436,6 +440,32 @@ export default function ActivityDetail({
           >
             <Navigation size={16} />
             Ikuti Rute
+          </button>
+        )}
+        {onSaveOfflineRoute && activity.coordinates.length > 1 && (
+          <button
+            type="button"
+            onClick={() => {
+              const coordinates = activity.coordinates
+                .filter(([lng, lat]) => Number.isFinite(lng) && Number.isFinite(lat))
+                .map(([lng, lat]) => [lng, lat] as [number, number]);
+              if (coordinates.length < 2) {
+                onNotice('Rute ini belum punya cukup titik untuk peta offline.');
+                return;
+              }
+              onSaveOfflineRoute({ name: activity.title, coordinates });
+            }}
+            aria-label="Simpan peta offline rute ini"
+            title="Simpan Peta Offline Rute Ini"
+            className="flex h-10 items-center gap-1.5 rounded-full border border-white/15 bg-zinc-950/90 px-3 text-[11px] font-bold text-white shadow-md backdrop-blur active:scale-95"
+          >
+            <Download size={16} className="text-[#B9F51E]" />
+            Simpan Peta Offline Rute Ini
+            {!isPro && (
+              <span className="rounded-full bg-[#B9F51E] px-1.5 py-0.5 text-[9px] font-bold text-[#0D1112]">
+                PRO
+              </span>
+            )}
           </button>
         )}
         <button

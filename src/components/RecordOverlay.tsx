@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import {
   Bike,
   CheckCircle2,
+  Download,
   Footprints,
   Loader2,
   Mountain,
@@ -66,6 +67,7 @@ export default function RecordOverlay({
   onSelectGuideRoute,
   onClearGuideRoute,
   onSessionEnd,
+  onSaveOfflineRoute,
 }: {
   recorder: ActivityRecorderState;
   guideRoute: GuideRoute | null;
@@ -74,6 +76,8 @@ export default function RecordOverlay({
   onSelectGuideRoute: (activity: ActivityRecord) => void;
   onClearGuideRoute: () => void;
   onSessionEnd: () => void;
+  /** Opens Offline Maps pre-filled with the active guide route corridor. */
+  onSaveOfflineRoute?: (route: { name: string; coordinates: [number, number][] }) => void;
 }) {
   const [showSave, setShowSave] = useState(false);
   const [title, setTitle] = useState('');
@@ -166,6 +170,24 @@ export default function RecordOverlay({
             <div className="flex max-w-[calc(100%-5rem)] items-center gap-1.5 rounded-full border border-sky-400/40 bg-[#151B1D]/90 py-1 pl-3 pr-1 text-[11px] font-semibold text-slate-100 shadow-lg backdrop-blur">
               <Navigation size={13} className="shrink-0 text-sky-300" />
               <span className="truncate">{guideRoute.name}</span>
+              {onSaveOfflineRoute && guideRoute.coordinates.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSaveOfflineRoute({
+                      name: guideRoute.name,
+                      coordinates: guideRoute.coordinates.map(
+                        ([lat, lng]) => [lng, lat] as [number, number],
+                      ),
+                    })
+                  }
+                  aria-label="Simpan peta offline rute ini"
+                  title="Simpan Peta Offline Rute Ini"
+                  className="ml-0.5 shrink-0 rounded-full p-1 text-[#B9F51E] active:bg-[#1E2E16]"
+                >
+                  <Download size={12} />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onClearGuideRoute}

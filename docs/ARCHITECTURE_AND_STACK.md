@@ -82,6 +82,16 @@ Ada **dua provider** peta (`mapProvider.ts`): `opendata` (default, "OpenMap") da
 | Realtime | `postgres_changes` pada `profiles` (deteksi perangkat lain login) |
 | CI/CD | **GitHub Actions**: `build-apk.yml`, `security-audit.yml`, `supabase-keepalive.yml`, `generate-keystore.yml` |
 
+### 2.6 Peta Offline (PRO)
+| Lapisan | Implementasi |
+| --- | --- |
+| Penyimpanan native | `@capacitor/filesystem` → `Directory.Data/offline-maps/{regionId}/tiles|assets/...` + indeks `offline-maps/regions.json` |
+| Fallback web / APK lama | **IndexedDB** (`allmova-offline-maps`), dipakai bila plugin Filesystem tidak tersedia |
+| Kalkulasi tile | `tileMath.ts` — bbox & koridor rute (buffer ±1,5 km), deduplikasi, batas 3.000 tile, estimasi ukuran |
+| Mesin unduh | `offlineMaps.ts` — style/TileJSON/glyph/sprite/terrain + tile, 5 request paralel, retry 2×, progres & AbortSignal |
+| Penyajian offline | protokol `allmova://` (`maplibregl.addProtocol`) + `transformRequest` untuk `Tile`/`Glyph`/`Sprite*`/`Source`/`Style`; lokal dulu, lalu jaringan |
+| Gerbang PRO | `offlineAccess.ts` + `useAuth().isPro` (PRO & PRO Trial); FREE diarahkan ke paywall |
+
 ## 3. Alur Mesin Perekaman GPS
 
 Diagram berikut menggambarkan satu fix GPS dari chip sampai UI Record.
@@ -154,6 +164,10 @@ flowchart TD
   gradient reveal progresif. `captureFrame()` menyalin buffer WebGL ke canvas 2D untuk poster.
 - **`mapStyleSanitizer.ts`** — menetralkan basemap untuk sepeda/lari/jalan; mode `hike` menambahkan
   path/footway/track/steps amber, mempertahankan label puncak/camp/spring, dan menaikkan hillshade.
+- **`OfflineMapSheet.tsx` + `useOfflineMaps.ts`** — manager Peta Offline (portal `z-[9999]`):
+  estimasi, progres, Batal, daftar area tersimpan. Entry point dari chip peta, guide route, dan
+  Detail Rute. `offlineMapStorage.ts` memilih Filesystem native atau IndexedDB; `offlineMaps.ts`
+  mendaftarkan protokol `allmova://` yang menyajikan tile lokal sebelum jaringan.
 
 ## 5. Arsitektur Native Android
 
@@ -256,6 +270,7 @@ npm run test:ota            # jalur unduh OTA
 npm run test:gps            # filter, gate 50 m, spike gap-safe, wall-clock, auto-pause
 npm run test:power          # clamp estimasi power + penanganan gap/spike
 npm run test:announcements  # mapping data lonceng + badge unread
+npm run test:offline        # tile bbox/koridor, deduplikasi, estimasi, batas, PRO gate
 npm test                    # semuanya
 ```
 
