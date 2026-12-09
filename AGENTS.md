@@ -182,11 +182,15 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   `WATERMARK_WIDTH_RATIO` (18% of canvas width) drives the slim bottom-right ALLMOVA lockup
   that every tier gets — bottom-anchored text must stay above it. The MP4 exporter reuses
   `watermarkMetrics()` so the video mark matches the poster.
-- `src/lib/sharePoster.ts` — offscreen MapLibre instance (`preserveDrawingBuffer`, pitch 48,
-  route bearing, `applyCleanAllmovaMapStyle`, terrain + hillshade) that captures the tilted
-  basemap; `fitBounds` ignores pitch, so `frameRoute` re-projects the track for a few passes
-  until it sits inside the band left free by the poster typography. Returns `null` on tainted
-  tiles so the poster falls back to the flat charcoal route.
+- `src/lib/sharePoster.ts` — offscreen MapLibre instance rendered at the export size
+  (`1080×1350` feed / `1080×1920` story, `pixelRatio: 1`, `preserveDrawingBuffer`, then
+  `map.resize()`) with pitch 50, route-aligned bearing, `applyCleanAllmovaMapStyle`, a
+  charcoal sky/fog and terrain + hillshade. The track is validated through
+  `normalizeRouteCoordinates`, `posterBounds` pads a sub-250 m route, and `fitBounds`
+  (`maxZoom` 16, `duration: 0`, `animate: false`) locks the camera before a clamped
+  projection pass fits the poster band. Capture waits for `idle` (2.5 s fallback) and draws
+  the start/finish pins onto the frame. Returns `null` on tainted tiles so the poster falls
+  back to the flat charcoal route.
 - `src/lib/shareImage.ts` — writes the PNG to `Directory.Cache`, then hands it to the native
   `saveMediaToGallery` bridge for `Pictures/ALLMOVA`; falls back to Documents, the share
   sheet, or `navigator.share`/download on the web.
