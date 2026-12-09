@@ -14,7 +14,8 @@
     "test:power": "node scripts/power-estimate.test.mjs",
     "test:announcements": "node scripts/announcements.test.mjs",
     "test:offline": "node scripts/offline-maps.test.mjs",
-    "test": "npm run test:subscription && npm run test:gpx && npm run test:ota && npm run test:gps && npm run test:power && npm run test:announcements && npm run test:offline"
+    "test:place": "node scripts/place-search.test.mjs",
+    "test": "npm run test:subscription && npm run test:gpx && npm run test:ota && npm run test:gps && npm run test:power && npm run test:announcements && npm run test:offline && npm run test:place"
   },
   "dependencies": {
     "@capacitor-community/background-geolocation": "^1.2.24",

@@ -60,7 +60,7 @@ Ada **dua provider** peta (`mapProvider.ts`): `opendata` (default, "OpenMap") da
 | Fungsi | Sumber | Catatan |
 | --- | --- | --- |
 | Routing `snap` | **Valhalla** (`valhalla1.openstreetmap.de`) → fallback **OSRM** (`router.project-osrm.org`) → fallback geodesik | `planRoute(waypoints, sportMode, routingMode)` di `routePlannerEngine.ts`. `offtrail` melewati router. |
-| Geocoding | **Photon** (`photon.komoot.io`) → fallback **Nominatim** | `geocoding.ts` |
+| Geocoding | **Photon** (`photon.komoot.io`, bbox Indonesia + bias pusat peta, 6 s timeout) → fallback **Nominatim** (`countrycodes=id`, `accept-language=id`) | `geocoding.ts`; parsing koordinat/link Google Maps + normalisasi singkatan di `placeSearch.ts` |
 | Elevasi rute | **Open-Meteo** (≤ 80 sampel) | Elevasi 0 saat offline |
 | Cuaca aktivitas | **Open-Meteo** forecast + archive | `weatherService.ts` |
 
@@ -271,6 +271,7 @@ npm run test:gps            # filter, gate 50 m, spike gap-safe, wall-clock, aut
 npm run test:power          # clamp estimasi power + penanganan gap/spike
 npm run test:announcements  # mapping data lonceng + badge unread
 npm run test:offline        # tile bbox/koridor, deduplikasi, estimasi, batas, PRO gate
+npm run test:place          # parsing koordinat/link Maps, singkatan alamat, jarak
 npm test                    # semuanya
 ```
 
