@@ -282,7 +282,9 @@ export default function ActivityDetail({
     try {
       const result = await snapRouteToRoad(activity.coordinates, activity.activityType);
       if (!result.snapped) {
-        onNotice('Gagal menempelkan ke jalan. Periksa koneksi internet lalu coba lagi.');
+        onNotice(
+          'Rute tidak dirapikan: jalur asli terlalu jauh dari jalan, atau koneksi internet bermasalah.',
+        );
         return;
       }
 

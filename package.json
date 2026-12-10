@@ -15,7 +15,8 @@
     "test:announcements": "node scripts/announcements.test.mjs",
     "test:offline": "node scripts/offline-maps.test.mjs",
     "test:place": "node scripts/place-search.test.mjs",
-    "test": "npm run test:subscription && npm run test:gpx && npm run test:ota && npm run test:gps && npm run test:power && npm run test:announcements && npm run test:offline && npm run test:place"
+    "test:snap": "node scripts/valhalla-snap.test.mjs",
+    "test": "npm run test:subscription && npm run test:gpx && npm run test:ota && npm run test:gps && npm run test:power && npm run test:announcements && npm run test:offline && npm run test:place && npm run test:snap"
   },
   "dependencies": {
     "@capacitor-community/background-geolocation": "^1.2.24",

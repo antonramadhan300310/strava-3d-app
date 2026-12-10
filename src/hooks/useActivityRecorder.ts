@@ -31,7 +31,7 @@ import {
   type LocationWatch,
 } from '@/lib/location';
 import { clearSession, loadSession, saveSession, type SavedSession } from '@/lib/session';
-import { snapRouteToRoad, type ActivityType } from '@/lib/valhalla';
+import { enrichRecordedTrack, type ActivityType } from '@/lib/valhalla';
 import { isSupabaseConfigured, saveRecordedActivity } from '@/lib/supabase';
 import { invalidateHeatmapCache } from '@/lib/heatmapCache';
 import { enqueueOfflineActivity } from '@/lib/offlineActivityQueue';
@@ -448,25 +448,23 @@ export function useActivityRecorder() {
       return null;
     }
 
-    // Polish the trace before it is snapped: the trailing stationary zig-zag is
+    // Polish the trace before saving: the trailing stationary zig-zag is
     // collapsed and collinear points are dropped, real corners are untouched.
+    // The cleaned GPS line is the final geometry; it is never re-routed, so a
+    // flyover or an off-road trail keeps the path the athlete actually rode.
     const cleaned = cleanupRecordedPolyline(recorded);
-    const gpsAltitudes = cleaned.map((point) => point.ele);
-    const gpsTrack: LngLatEle[] = cleaned.map((point, index) => {
-      const ele = gpsAltitudes[index];
-      return [
-        point.lng,
-        point.lat,
-        Number.isFinite(ele ?? NaN) ? (ele as number) : 0,
-        point.time,
-      ];
-    });
+    const gpsTrack: LngLatEle[] = cleaned.map((point) => [
+      point.lng,
+      point.lat,
+      Number.isFinite(point.ele ?? NaN) ? (point.ele as number) : 0,
+      point.time,
+    ]);
 
-    // Snap the raw GPS trace onto roads first; the helper falls back to the
-    // untouched track when Valhalla is unreachable, so Finish never fails here.
-    const snapped = await snapRouteToRoad(gpsTrack, activityRef.current);
-    const coordinates = snapped.coordinates;
-    const usedGpsAltitude = snapped.usedGpsAltitude;
+    // Only the elevation profile and timestamps are added here; the horizontal
+    // position of every point stays exactly as recorded.
+    const enriched = await enrichRecordedTrack(gpsTrack);
+    const coordinates = enriched.coordinates;
+    const usedGpsAltitude = enriched.usedGpsAltitude;
 
     // Phone altitude is noisy enough to invent hundreds of metres of climb; the
     // smoothed, deadbanded sum is only used when the DEM profile was unavailable.
@@ -478,8 +476,8 @@ export function useActivityRecorder() {
 
     const result: FinishResult = {
       coordinates,
-      distanceMeters: snapped.distanceMeters,
-      elevationGainMeters: usedGpsAltitude ? gpsAltitudeGain : snapped.elevationGainMeters,
+      distanceMeters: enriched.distanceMeters,
+      elevationGainMeters: usedGpsAltitude ? gpsAltitudeGain : enriched.elevationGainMeters,
       durationSeconds: Math.round(activeMs / 1000),
       usedGpsAltitude,
     };
@@ -489,11 +487,9 @@ export function useActivityRecorder() {
     phaseRef.current = 'paused';
     persist();
     setNotice(
-      !snapped.snapped
-        ? 'Gagal menempelkan ke jalan (offline). Rekaman GPS asli disimpan.'
-        : usedGpsAltitude
-          ? 'Rute ditempelkan ke jalan. Elevasi kontur tidak tersedia, memakai elevasi GPS.'
-          : 'Rute ditempelkan ke jalan dengan elevasi kontur Valhalla.',
+      usedGpsAltitude
+        ? 'Rekaman GPS asli disimpan. Elevasi kontur tidak tersedia, memakai elevasi GPS.'
+        : 'Rekaman GPS asli disimpan dengan elevasi kontur.',
     );
     return result;
   }, [drainNativeBuffer, stopWatch, persist, stopBackgroundService]);
