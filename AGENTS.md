@@ -115,13 +115,19 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   (`RoutesSubTab`), and AppShell gates map taps to the `Rute Saya` sub-tab.
   `CuratedRouteList` validates the coordinates on every follow/save (toast "Koordinat rute
   tidak valid") and wraps the cards in an error boundary.
-- `src/lib/gpsFilter.ts` — the recording pipeline: a single 50 m accuracy gate (a 30–45 m
-  jacket-pocket fix is recorded; cell/Wi-Fi positions above 50 m are refused), spike
-  rejection at 90 km/h cycling / 35 run / 20 walk-hike (implied speed over a 1 s floor plus
-  an absolute jump cap inside 2 s) applied **only when `dt <= 15 s`**. A longer gap is a lost
+- `src/lib/gpsFilter.ts` — the recording pipeline: a single 100 m accuracy gate (a 50–85 m
+  jacket-pocket fix is recorded; cell/Wi-Fi positions above 100 m are refused — the same limit
+  as `AllmovaTrackingService`), spike rejection at 90 km/h cycling / 35 run / 20 walk-hike
+  (implied speed over a 1 s floor plus an absolute jump cap inside 2 s) applied **only when
+  `dt <= 15 s`**. A longer gap is a lost
   signal, not a teleport: the first valid fix afterwards is accepted untouched as the new
   reference, so a tunnel or a pocket cannot lock the rest of the track. There is no lateral
   gate, no drift gate and no predictor-corrector, so consecutive fixes are never blocked.
+  `push(fix, { backfill: true })` is the native-buffer replay path: a historical fix older
+  than the newest accepted one is inserted at its chronological position (duplicates with the
+  same timestamp are still `stale`) instead of being rejected, so a live fix that arrives
+  before the buffer can never erase the screen-off stretch. `trackGapWarning` flags a
+  multi-minute recording with ≤ 3 points or a > 1.5 km jump between consecutive points.
   A light accuracy-weighted EMA (`smoothingAlpha` 0.25 → 0.95) follows corners and smooths a
   pocket fix harder than a clean one. Altitudes go through a 5-fix average and
   `smoothedElevationGain` sums only steps beyond a 2.5 m deadband, so a flat road adds no
@@ -149,7 +155,15 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   immediately, otherwise nothing would notice the speed rising again. `finish()` no longer
   auto-snaps to Valhalla: `cleanupRecordedPolyline` is the final geometry, then
   `enrichRecordedTrack` only adds DEM elevations and timestamps, so the saved track stays on
-  the GPS line (a flyover is not re-routed onto the street below).
+  the GPS line (a flyover is not re-routed onto the street below). `finish()` drains the native
+  buffer **before** `stopBackgroundService()`/`stopWatch()` and once more afterwards, so the
+  last locked-screen fixes are never lost. `drainNativeBuffer()` replays through
+  `replayNativeFixBatch` (`src/lib/nativeBufferReplay.ts`) and advances the cursor only past
+  the fixes it actually processed — a batch that throws is retried instead of skipped. Buffer
+  fixes are pushed with `{ backfill: true }`, judged by their own timestamps for auto-pause and
+  always appended to `pointsRef`, even while auto-paused. When the APK has no native engine the
+  live freshness gate (`MAX_FIX_AGE_MS`) no longer discards the background plugin's backlog
+  after the screen wakes; those old fixes are backfilled too.
 - `src/lib/valhalla.ts` — `snapRouteToRoad` (manual "Rapikan Rute" only) rejects a map match
   when its length ratio leaves 0.25–4 **or** when the snapped shape drifts from the recorded
   trace (`measureTrackDeviation`: mean > 20 m or max > 50 m, local equirectangular
@@ -366,7 +380,7 @@ dev server before building, and delete `.next/` before restarting it afterwards.
 npm run test:subscription   # plan state + Postgres timestamp parsing (scripts/subscription-plan.test.mjs)
 npm run test:gpx            # GPX parser + generator (scripts/gpx.test.mjs)
 npm run test:ota            # OTA download path (scripts/ota-updater.test.mjs)
-npm run test:gps            # filter, 50 m gate, gap-safe spike, wall-clock clock, auto-pause (scripts/gps-filter.test.mjs)
+npm run test:gps            # filter, 100 m gate, backfill replay, gap-safe spike, wall-clock clock, auto-pause (scripts/gps-filter.test.mjs)
 npm run test:power          # cycling power estimate clamp + gap/spike handling (scripts/power-estimate.test.mjs)
 npm run test:announcements  # bell data mapping + unread badge (scripts/announcements.test.mjs)
 npm run test:offline        # tile bbox/corridor, estimates, cap, PRO gate (scripts/offline-maps.test.mjs)
@@ -460,8 +474,11 @@ Recently shipped and stable on `main`:
 - **Auto-Pause/Auto-Resume** with `coords.speed === null` (or 0) net-displacement fallback and
   the high-contrast **Option B** banner.
 - **Native GPS engine** on `FusedLocationProviderClient` + `GpsFixBuffer` (`allmova_gps_buffer.jsonl`).
-- **`gpsFilter.ts`** simplified to a 50 m accuracy gate + gap-safe spike rejection (`dt <= 15 s`),
-  no lateral/drift gate that blocks consecutive fixes.
+- **`gpsFilter.ts`** on a 100 m accuracy gate (same as the native service) + gap-safe spike
+  rejection (`dt <= 15 s`), no lateral/drift gate that blocks consecutive fixes. Native-buffer
+  replay uses chronological backfill, so a live fix that arrives before the buffer no longer
+  makes the screen-off stretch `stale` (the "straight line Start → Finish in a pocket" bug);
+  `trackGapWarning` flags a track with ≤ 3 points or a > 1.5 km hole.
 - **Est. Power clamp 0–1500 W** (`powerAndEffort.ts`).
 - **Offline Maps (PRO)** — `tileMath.ts`, `offlineMaps.ts`, `offlineMapStorage.ts`,
   `offlineAccess.ts`, `useOfflineMaps.ts`, `OfflineMapSheet.tsx`; native `Directory.Data`

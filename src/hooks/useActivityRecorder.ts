@@ -19,6 +19,7 @@ import {
   createAutoPauseTracker,
   createGpsFilter,
   smoothedElevationGain,
+  trackGapWarning,
   type AutoPauseTracker,
   type GpsFilter,
 } from '@/lib/gpsFilter';
@@ -39,10 +40,12 @@ import { fetchActivityWeather } from '@/lib/weatherService';
 import { timestampOf, type LngLat, type LngLatEle } from '@/lib/polyline';
 import {
   clearNativeGpsBuffer,
+  hasNativeRecordingEngine,
   readNativeGpsBuffer,
   startNativeTrackingService,
   stopNativeTrackingService,
 } from '@/lib/nativeTrackingService';
+import { replayNativeFixBatch } from '@/lib/nativeBufferReplay';
 
 export type SessionPhase = 'idle' | 'recording' | 'paused' | 'auto-paused' | 'finishing';
 
@@ -61,6 +64,8 @@ export type FinishResult = {
   elevationGainMeters: number;
   durationSeconds: number;
   usedGpsAltitude: boolean;
+  /** Set when the track clearly lost its GPS signal (see `trackGapWarning`). */
+  trackWarning: string | null;
 };
 
 const TICK_MS = 1000;
@@ -114,6 +119,12 @@ export function useActivityRecorder() {
   const liveFixTimeRef = useRef<number>(0);
   /** `nextIndex` of the last native buffer drain. */
   const nativeBufferIndexRef = useRef(0);
+  /**
+   * Whether this APK ships the native recording engine. With the engine the
+   * buffer is the chronological authority: a live fix may only move the HUD
+   * forward, because the fixes leading up to it are still waiting in the buffer.
+   */
+  const nativeEngineRef = useRef(false);
   /**
    * Wall-clock duration model: `setInterval` is frozen while the screen is off,
    * so every duration is derived from `Date.now()` and the pause windows.
@@ -201,13 +212,23 @@ export function useActivityRecorder() {
 
   /**
    * Every fix, live or drained from the native buffer, goes through the same
-   * path. `source === 'buffer'` skips the freshness gate: those fixes were
-   * recorded minutes ago while the WebView was frozen, and they are the whole
-   * point of the native buffer.
+   * path. `source === 'buffer'` is a replay of fixes recorded while the WebView
+   * was frozen: they are inserted at their chronological position, never
+   * rejected because a newer live fix already arrived, and they are kept even
+   * while the session is auto-paused.
    */
   const handleSample = useCallback(
     (sample: LocationSample, source: 'live' | 'buffer' = 'live') => {
-      if (source === 'live' && Date.now() - sample.time > MAX_FIX_AGE_MS) return;
+      const replay = source === 'buffer';
+      const ageMs = Date.now() - sample.time;
+
+      // A live fix older than the freshness window is either already in the
+      // native buffer (the engine owns the track) or a background-plugin
+      // backlog delivered after the screen woke up. Neither may be discarded.
+      if (!replay && ageMs > MAX_FIX_AGE_MS) {
+        if (nativeEngineRef.current) return;
+        if (sample.time < clockRef.current.startedAt) return;
+      }
 
       if (sample.time >= liveFixTimeRef.current) {
         liveFixTimeRef.current = sample.time;
@@ -222,13 +243,16 @@ export function useActivityRecorder() {
       // would ever notice that the athlete started moving again.
       if (phase !== 'recording' && phase !== 'auto-paused') return;
 
-      const result = getFilter().push(sample);
+      // Historical fixes are backfilled instead of being dropped as `stale`.
+      const backfill = replay || ageMs > MAX_FIX_AGE_MS;
+      const result = getFilter().push(sample, { backfill });
 
       // Auto-pause reads the measured speed even when the fix itself is dropped:
       // a stationary phone's fixes fail the drift gate, but its speed still has
       // to reach the state machine so the timer can stop and start again. The
       // unsmoothed value is used so the first stationary fix pauses promptly and
       // the first moving fix resumes even when Android reports `speed = null`.
+      // Replayed fixes are judged on their own timestamp, not on the wall clock.
       if (autoPauseEnabledRef.current) {
         const measured = result.instantSpeedKmh ?? result.speedKmh;
         const update = getAutoPause().update(measured, sample.time);
@@ -239,16 +263,19 @@ export function useActivityRecorder() {
       }
 
       // A fix that just resumed the session is recorded immediately; while the
-      // session stays auto-paused no point is appended, so neither the polyline
-      // nor the distance absorbs the drift.
-      if (phaseRef.current !== 'recording') return;
+      // session stays auto-paused no live point is appended, so neither the
+      // polyline nor the distance absorbs the drift. A replayed fix is always
+      // kept: it is a real position from the buffer, not live drift.
+      if (!replay && phaseRef.current !== 'recording') return;
       if (!result.accepted || !result.point) return;
 
       const accepted = result.point;
-      lastFixTimeRef.current = accepted.time;
-      // Updated synchronously: a native-buffer drain appends many points in one
-      // tick and `finish()` reads this ref immediately afterwards.
-      const next = [...pointsRef.current, accepted];
+      // The buffer can backfill points older than the newest live one, so the
+      // HUD clock reference never moves backwards.
+      lastFixTimeRef.current = Math.max(lastFixTimeRef.current ?? 0, accepted.time);
+      // Taken from the filter so a backfilled point lands in the right place
+      // instead of being appended behind a newer live point.
+      const next = [...getFilter().points];
       pointsRef.current = next;
       setPoints(next);
       setGpsError(null);
@@ -264,27 +291,38 @@ export function useActivityRecorder() {
    *
    * The bridge can be throttled or frozen while the screen is off, so this is
    * what keeps the track continuous across a locked screen: every buffered fix
-   * is fed through the same filter, and duplicates already delivered live are
-   * dropped by the filter's monotonic-timestamp gate.
+   * is fed through the same filter, in chronological order, and duplicates
+   * already delivered live are dropped by the filter's timestamp dedupe.
+   *
+   * The cursor advances only after the batch has been handled, so a batch that
+   * throws is retried on the next drain instead of being skipped.
    */
   const drainNativeBuffer = useCallback(async () => {
     const drain = await readNativeGpsBuffer(nativeBufferIndexRef.current);
     if (!drain) return;
-    nativeBufferIndexRef.current = Math.max(nativeBufferIndexRef.current, drain.nextIndex);
-    for (const fix of drain.fixes) {
-      handleSampleRef.current(
-        {
-          lng: fix.lng,
-          lat: fix.lat,
-          accuracy: fix.accuracy,
-          altitude: fix.altitude,
-          speed: fix.speed,
-          bearing: fix.bearing,
-          time: fix.time,
-        },
-        'buffer',
-      );
-    }
+
+    const outcome = replayNativeFixBatch(
+      drain.fixes,
+      (fix) => {
+        handleSampleRef.current(
+          {
+            lng: fix.lng,
+            lat: fix.lat,
+            accuracy: fix.accuracy,
+            altitude: fix.altitude,
+            speed: fix.speed,
+            bearing: fix.bearing,
+            time: fix.time,
+          },
+          'buffer',
+        );
+      },
+      nativeBufferIndexRef.current,
+      drain.nextIndex,
+    );
+
+    nativeBufferIndexRef.current = outcome.nextIndex;
+    if (outcome.error) setGpsError('Sebagian titik GPS belum bisa diproses, mencoba lagi…');
   }, []);
 
   const handleError = useCallback((error: LocationError) => {
@@ -392,6 +430,7 @@ export function useActivityRecorder() {
       phaseRef.current = 'recording';
       // A fresh session must not inherit fixes from the previous ride.
       nativeBufferIndexRef.current = 0;
+      nativeEngineRef.current = await hasNativeRecordingEngine();
       await clearNativeGpsBuffer();
       // Grab the wake lock before the location watcher starts so a screen lock
       // right after Start cannot suspend the first fixes.
@@ -431,10 +470,13 @@ export function useActivityRecorder() {
     const stoppedAt = Date.now();
     clockRef.current.stop(stoppedAt);
     const activeMs = clockRef.current.activeMs(stoppedAt);
+    // Replay everything the native service buffered *before* the service and
+    // the watcher are stopped, then sweep once more afterwards so the fixes
+    // recorded with the screen locked are never left behind. Both drains run
+    // while the phase is still recording, so every fix is kept.
+    await drainNativeBuffer();
     stopBackgroundService();
     await stopWatch();
-    // Pick up anything the native service recorded after the last live fix.
-    // This runs while the phase is still recording, so those fixes are kept.
     await drainNativeBuffer();
     setPhase('finishing');
     phaseRef.current = 'finishing';
@@ -474,12 +516,15 @@ export function useActivityRecorder() {
         .filter((value): value is number => value !== null && Number.isFinite(value)),
     );
 
+    const durationSeconds = Math.round(activeMs / 1000);
+
     const result: FinishResult = {
       coordinates,
       distanceMeters: enriched.distanceMeters,
       elevationGainMeters: usedGpsAltitude ? gpsAltitudeGain : enriched.elevationGainMeters,
-      durationSeconds: Math.round(activeMs / 1000),
+      durationSeconds,
       usedGpsAltitude,
+      trackWarning: trackGapWarning(recorded, durationSeconds),
     };
 
     setFinishResult(result);
@@ -607,6 +652,7 @@ export function useActivityRecorder() {
     });
     lastFixTimeRef.current = saved.points[saved.points.length - 1]?.time ?? null;
     liveFixTimeRef.current = 0;
+    nativeEngineRef.current = await hasNativeRecordingEngine();
     filterRef.current = createGpsFilter(saved.activityType);
     filterRef.current.reset(saved.points);
     autoPauseRef.current = createAutoPauseTracker(saved.activityType);
