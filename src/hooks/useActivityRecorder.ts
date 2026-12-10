@@ -18,6 +18,7 @@ import {
   cleanupRecordedPolyline,
   createAutoPauseTracker,
   createGpsFilter,
+  isFixBeforeSessionStart,
   smoothedElevationGain,
   trackGapWarning,
   type AutoPauseTracker,
@@ -115,6 +116,12 @@ export function useActivityRecorder() {
   const phaseRef = useRef<SessionPhase>('idle');
   const activityRef = useRef<ActivityType>('cycling');
   const lastFixTimeRef = useRef<number | null>(null);
+  /**
+   * Exact wall-clock timestamp of the Start tap. A cached location from the
+   * previous ride can be delivered right afterwards; its older timestamp is
+   * what keeps it from becoming point #1 and drawing a straight line.
+   */
+  const recordingStartTimeRef = useRef(0);
   /** Newest fix timestamp already shown as the live dot, so a drained buffer never rewinds it. */
   const liveFixTimeRef = useRef<number>(0);
   /** `nextIndex` of the last native buffer drain. */
@@ -221,6 +228,12 @@ export function useActivityRecorder() {
     (sample: LocationSample, source: 'live' | 'buffer' = 'live') => {
       const replay = source === 'buffer';
       const ageMs = Date.now() - sample.time;
+
+      // A cached last-known location from the previous ride can reach the
+      // watcher (or the native buffer) right after Start. Its timestamp is older
+      // than the session, so it is refused before it can become point #1 and
+      // drag a multi-kilometre straight line into the track.
+      if (isFixBeforeSessionStart(sample.time, recordingStartTimeRef.current)) return;
 
       // A live fix older than the freshness window is either already in the
       // native buffer (the engine owns the track) or a background-plugin
@@ -414,24 +427,29 @@ export function useActivityRecorder() {
       clearSession();
       setActivityType(type);
       activityRef.current = type;
-      filterRef.current = createGpsFilter(type);
       autoPauseRef.current = createAutoPauseTracker(type);
       setPoints([]);
       pointsRef.current = [];
       lastFixTimeRef.current = null;
       liveFixTimeRef.current = 0;
       const startedAt = Date.now();
+      // The exact Start tap: every fix timestamped before it (a cached location
+      // from the previous ride) is refused by `handleSample`.
+      recordingStartTimeRef.current = startedAt;
       clockRef.current = createRecordingClock();
       clockRef.current.start(startedAt);
       setFinishResult(null);
       setNotice(null);
       setGpsError(null);
-      setPhase('recording');
-      phaseRef.current = 'recording';
-      // A fresh session must not inherit fixes from the previous ride.
+      // A fresh session must not inherit fixes from the previous ride: empty
+      // the native buffer and rebuild the filter before the first sample of
+      // this session is accepted.
       nativeBufferIndexRef.current = 0;
       nativeEngineRef.current = await hasNativeRecordingEngine();
       await clearNativeGpsBuffer();
+      filterRef.current = createGpsFilter(type);
+      setPhase('recording');
+      phaseRef.current = 'recording';
       // Grab the wake lock before the location watcher starts so a screen lock
       // right after Start cannot suspend the first fixes.
       await startBackgroundService();
@@ -524,7 +542,7 @@ export function useActivityRecorder() {
       elevationGainMeters: usedGpsAltitude ? gpsAltitudeGain : enriched.elevationGainMeters,
       durationSeconds,
       usedGpsAltitude,
-      trackWarning: trackGapWarning(recorded, durationSeconds),
+      trackWarning: trackGapWarning(cleaned, durationSeconds),
     };
 
     setFinishResult(result);
@@ -554,6 +572,7 @@ export function useActivityRecorder() {
     clockRef.current = createRecordingClock();
     lastFixTimeRef.current = null;
     liveFixTimeRef.current = 0;
+    recordingStartTimeRef.current = 0;
   }, [stopBackgroundService]);
 
   const saveActivity = useCallback(async (title: string, rpe?: number | null) => {
@@ -652,6 +671,9 @@ export function useActivityRecorder() {
     });
     lastFixTimeRef.current = saved.points[saved.points.length - 1]?.time ?? null;
     liveFixTimeRef.current = 0;
+    // The restored session starts at its own first point; anything older is a
+    // leftover from another ride and must not be backfilled.
+    recordingStartTimeRef.current = saved.startedAt;
     nativeEngineRef.current = await hasNativeRecordingEngine();
     filterRef.current = createGpsFilter(saved.activityType);
     filterRef.current.reset(saved.points);

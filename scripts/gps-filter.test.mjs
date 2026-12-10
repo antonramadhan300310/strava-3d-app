@@ -121,6 +121,11 @@ try {
     createGpsFilter,
     createAutoPauseTracker,
     trackGapWarning,
+    isFixBeforeSessionStart,
+    dropColdStartOutlier,
+    RECORDING_START_TOLERANCE_MS,
+    COLD_START_JUMP_MIN_METERS,
+    COLD_START_JUMP_MIN_KMH,
   } = await import(pathToFileURL(path.join(tempDir, 'gpsFilter.mjs')).href);
 
   const { createRecordingClock } = await import(
@@ -696,6 +701,92 @@ try {
     const clean = replayNativeFixBatch([{ index: 44 }], () => {}, 44, 45);
     assert.equal(clean.nextIndex, 45);
     assert.equal(clean.processed, 1);
+  });
+
+  await check('a cached fix timestamped before the session start is rejected', () => {
+    assert.equal(RECORDING_START_TOLERANCE_MS, 3000);
+
+    // The last known location of the previous ride is minutes old: refused.
+    assert.equal(isFixBeforeSessionStart(T0 - 60000, T0), true);
+    assert.equal(isFixBeforeSessionStart(T0 - 7000, T0), true);
+    assert.equal(isFixBeforeSessionStart(T0 - 3001, T0), true);
+
+    // GNSS clock jitter around the Start tap is tolerated.
+    assert.equal(isFixBeforeSessionStart(T0 - 3000, T0), false);
+    assert.equal(isFixBeforeSessionStart(T0 + 500, T0), false);
+
+    // No session (preview) never rejects, and a broken timestamp always does.
+    assert.equal(isFixBeforeSessionStart(T0 - 60000, 0), false);
+    assert.equal(isFixBeforeSessionStart(Number.NaN, T0), true);
+  });
+
+  await check('a cold-start jump drops the cached first point and starts at the real fix', () => {
+    assert.equal(COLD_START_JUMP_MIN_METERS, 150);
+    assert.equal(COLD_START_JUMP_MIN_KMH, 120);
+
+    const filter = createGpsFilter('cycling');
+    // Point #1 is the cached location of the previous ride, 7 km north.
+    const cached = filter.push(fixAt({ north: 7000, time: T0, speed: 0 }));
+    assert.equal(cached.accepted, true);
+
+    // Point #2 is the real start: an impossible jump, so it is not locked yet.
+    const second = filter.push(fixAt({ north: 0, time: T0 + 2000 }));
+    assert.equal(second.accepted, false);
+    assert.equal(second.reason, 'spike');
+    assert.equal(filter.points.length, 1, 'the cached point is still the only one');
+
+    // Point #3 agrees with #2, so #2 is the real start and #1 is discarded.
+    const third = filter.push(fixAt({ north: 8, time: T0 + 3000 }));
+    assert.equal(third.accepted, true);
+    assert.equal(filter.points.length, 2);
+    assert.equal(filter.points[0].time, T0 + 2000, 'the start moved to point #2');
+
+    const startOffset = turfDistance(
+      [filter.points[0].lng, filter.points[0].lat],
+      [BASE_LNG, BASE_LAT],
+      { units: 'meters' },
+    );
+    assert.ok(startOffset < 1, `start is ${startOffset.toFixed(1)} m away from the real fix`);
+
+    // Point #4 keeps recording normally.
+    assert.equal(filter.push(fixAt({ north: 16, time: T0 + 4000 })).accepted, true);
+
+    const total = pathLength(filter.points);
+    assert.ok(total > 5 && total < 40, `track length ${total.toFixed(1)} m must not include the 7 km jump`);
+  });
+
+  await check('a cold-start jump across a signal gap is validated too', () => {
+    const filter = createGpsFilter('cycling');
+    filter.push(fixAt({ north: 7000, time: T0, speed: 0 }));
+
+    // 20 s later the real fix arrives: a >15 s gap, so the spike gate is not
+    // used, but the jump is still implausible for the very first two points.
+    const second = filter.push(fixAt({ north: 0, time: T0 + 20000 }));
+    assert.equal(second.accepted, false);
+    assert.equal(second.reason, 'cold-start');
+
+    const third = filter.push(fixAt({ north: 8, time: T0 + 21000 }));
+    assert.equal(third.accepted, true);
+    assert.equal(filter.points[0].time, T0 + 20000);
+    assert.ok(pathLength(filter.points) < 40, 'the gap jump is not part of the distance');
+
+    // The save-time cleanup applies the same rule as a safety net.
+    const cleaned = cleanupRecordedPolyline([
+      pointAt({ north: 7000, time: T0 }),
+      pointAt({ north: 0, time: T0 + 20000 }),
+      pointAt({ north: 8, east: 3, time: T0 + 21000 }),
+      pointAt({ north: 16, time: T0 + 22000 }),
+    ]);
+    assert.equal(cleaned[0].time, T0 + 20000, 'cleanup drops the cached head');
+    assert.ok(pathLength(cleaned) < 40, `cleaned length ${pathLength(cleaned).toFixed(1)} m`);
+
+    // A normal track keeps its first point.
+    const normal = [
+      pointAt({ time: T0 }),
+      pointAt({ north: 10, time: T0 + 1000 }),
+      pointAt({ north: 20, time: T0 + 2000 }),
+    ];
+    assert.equal(dropColdStartOutlier(normal).length, 3);
   });
 
   await check('a recording with a hole in the track raises a warning', () => {
