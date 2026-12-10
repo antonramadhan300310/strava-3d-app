@@ -219,6 +219,76 @@ const MAX_TRACE_SAMPLES = 180;
 const MIN_SNAP_LENGTH_RATIO = 0.25;
 const MAX_SNAP_LENGTH_RATIO = 4;
 
+/**
+ * Distance guard for map matching. A matched shape must stay close to the
+ * recorded trace: a detour (a flyover re-routed onto the street below, a trail
+ * forced onto a service road) keeps a ~1.0 length ratio, so only the deviation
+ * catches it.
+ */
+export const MAX_SNAP_MEAN_DEVIATION_METERS = 20;
+export const MAX_SNAP_MAX_DEVIATION_METERS = 50;
+
+export type TrackDeviation = {
+  /** Mean distance from each snapped point to the nearest original segment. */
+  meanMeters: number;
+  /** Worst distance from a snapped point to the original trace. */
+  maxMeters: number;
+};
+
+const METERS_PER_DEG_LAT = 111320;
+
+/**
+ * Measures how far a snapped shape drifts from the original GPS trace.
+ *
+ * Each snapped point is projected onto the nearest segment of the trace with a
+ * local equirectangular approximation, which is accurate to a few centimetres
+ * over the few kilometres a deviation check cares about and much cheaper than
+ * great-circle maths on every pair.
+ */
+export function measureTrackDeviation(
+  original: (LngLat | LngLatEle)[],
+  snapped: (LngLat | LngLatEle)[],
+): TrackDeviation {
+  if (original.length === 0 || snapped.length === 0) return { meanMeters: 0, maxMeters: 0 };
+
+  const [refLng, refLat] = original[0];
+  const metersPerDegLng = METERS_PER_DEG_LAT * Math.cos((refLat * Math.PI) / 180);
+  const project = (point: LngLat | LngLatEle): [number, number] => [
+    (point[0] - refLng) * metersPerDegLng,
+    (point[1] - refLat) * METERS_PER_DEG_LAT,
+  ];
+  const trace = original.map(project);
+
+  let total = 0;
+  let max = 0;
+  for (const point of snapped) {
+    const [px, py] = project(point);
+    let nearest = Infinity;
+
+    if (trace.length === 1) {
+      nearest = Math.hypot(px - trace[0][0], py - trace[0][1]);
+    }
+    for (let i = 1; i < trace.length; i += 1) {
+      const [ax, ay] = trace[i - 1];
+      const [bx, by] = trace[i];
+      const dx = bx - ax;
+      const dy = by - ay;
+      const lengthSq = dx * dx + dy * dy;
+      const t =
+        lengthSq > 0
+          ? Math.min(Math.max(((px - ax) * dx + (py - ay) * dy) / lengthSq, 0), 1)
+          : 0;
+      const distance = Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+      if (distance < nearest) nearest = distance;
+    }
+
+    total += nearest;
+    if (nearest > max) max = nearest;
+  }
+
+  return { meanMeters: total / snapped.length, maxMeters: max };
+}
+
 type ValhallaTraceResponse = {
   trip?: {
     summary?: { length?: number; time?: number };
@@ -248,6 +318,16 @@ function lineFeature(coordinates: (LngLat | LngLatEle)[]): GeoJSON.Feature<GeoJS
 
 function lengthMeters(coordinates: (LngLat | LngLatEle)[]): number {
   return Math.round(turfLength(lineFeature(coordinates), { units: 'meters' }));
+}
+
+/** Normalises incoming coordinates to `[lng, lat, ele, time?]` with a finite altitude. */
+function toTraceCoordinates(coordinates: (LngLat | LngLatEle)[]): LngLatEle[] {
+  return coordinates.map((coordinate) => {
+    const point = coordinate as LngLatEle;
+    const ele = Number.isFinite(point[2]) ? point[2] : 0;
+    const time = timestampOf(coordinate);
+    return time === null ? [point[0], point[1], ele] : [point[0], point[1], ele, time];
+  });
 }
 
 /**
@@ -333,12 +413,7 @@ export async function snapRouteToRoad(
   coordinates: (LngLat | LngLatEle)[],
   activityType: ActivityType,
 ): Promise<SnapRouteResult> {
-  const original: LngLatEle[] = coordinates.map((coordinate) => {
-    const point = coordinate as LngLatEle;
-    const ele = Number.isFinite(point[2]) ? point[2] : 0;
-    const time = timestampOf(coordinate);
-    return time === null ? [point[0], point[1], ele] : [point[0], point[1], ele, time];
-  });
+  const original = toTraceCoordinates(coordinates);
 
   const fallback: SnapRouteResult = {
     coordinates: original,
@@ -388,6 +463,16 @@ export async function snapRouteToRoad(
     const ratio = snappedLength / Math.max(fallback.distanceMeters, 1);
     if (ratio < MIN_SNAP_LENGTH_RATIO || ratio > MAX_SNAP_LENGTH_RATIO) return fallback;
 
+    // A detour keeps the length but leaves the trace (a flyover re-routed onto
+    // the road below), so reject any match that drifts too far from the GPS line.
+    const deviation = measureTrackDeviation(original, points);
+    if (
+      deviation.meanMeters > MAX_SNAP_MEAN_DEVIATION_METERS ||
+      deviation.maxMeters > MAX_SNAP_MAX_DEVIATION_METERS
+    ) {
+      return fallback;
+    }
+
     const fallbackAltitude = altitudeLookup(
       sampleIndices.map((index) => original[index][2]),
       points.length,
@@ -408,6 +493,49 @@ export async function snapRouteToRoad(
   } catch {
     return fallback;
   }
+}
+
+export type EnrichTrackResult = {
+  coordinates: LngLatEle[];
+  distanceMeters: number;
+  elevationGainMeters: number;
+  /** True when ground elevations were unavailable and GPS altitudes were kept. */
+  usedGpsAltitude: boolean;
+};
+
+/**
+ * Adds ground elevations and timestamps to a finished trace without moving it.
+ *
+ * The recorded geometry is kept exactly as recorded (a flyover stays on the
+ * flyover, an off-road trail stays off-road); only the altitude column is
+ * replaced by the DEM profile and the per-fix times are carried through. When
+ * the height request fails the GPS altitudes are kept.
+ */
+export async function enrichRecordedTrack(
+  coordinates: (LngLat | LngLatEle)[],
+): Promise<EnrichTrackResult> {
+  const original = toTraceCoordinates(coordinates);
+  if (original.length < 2) {
+    return {
+      coordinates: original,
+      distanceMeters: lengthMeters(original),
+      elevationGainMeters: calculateElevationGain(original),
+      usedGpsAltitude: true,
+    };
+  }
+
+  const { coordinates: withElevation, usedFallback } = await attachElevations(
+    original.map((point) => [point[0], point[1]] as LngLat),
+    original.map((point) => point[2]),
+  );
+  const withTimestamps = attachTimestamps(withElevation, original);
+
+  return {
+    coordinates: withTimestamps,
+    distanceMeters: lengthMeters(withTimestamps),
+    elevationGainMeters: calculateElevationGain(withTimestamps),
+    usedGpsAltitude: usedFallback,
+  };
 }
 
 export async function fetchRoute(

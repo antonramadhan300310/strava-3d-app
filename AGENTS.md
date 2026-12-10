@@ -126,7 +126,15 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   enter the filter; auto-paused fixes always do. `visibilitychange`/`focus`/`online` recompute
   the duration from the wall clock and drain the native buffer. `src/lib/recorderSettings.ts`
   stores the toggle (`allmova_auto_pause`, default on); disabling it while auto-paused resumes
-  immediately, otherwise nothing would notice the speed rising again.
+  immediately, otherwise nothing would notice the speed rising again. `finish()` no longer
+  auto-snaps to Valhalla: `cleanupRecordedPolyline` is the final geometry, then
+  `enrichRecordedTrack` only adds DEM elevations and timestamps, so the saved track stays on
+  the GPS line (a flyover is not re-routed onto the street below).
+- `src/lib/valhalla.ts` — `snapRouteToRoad` (manual "Rapikan Rute" only) rejects a map match
+  when its length ratio leaves 0.25–4 **or** when the snapped shape drifts from the recorded
+  trace (`measureTrackDeviation`: mean > 20 m or max > 50 m, local equirectangular
+  point-to-segment distance). `enrichRecordedTrack` adds elevations/timestamps without moving
+  any point and is what Finish uses. `fetchRoute` is the planner.
 - `src/lib/announcements.ts` + `src/context/AnnouncementsContext.tsx` +
   `src/components/NotificationBell.tsx` — admin broadcasts from `public.announcements`
   (`is_active`, `created_at desc`, limit 20). The mapper accepts the panel's aliases
@@ -343,11 +351,12 @@ npm run test:power          # cycling power estimate clamp + gap/spike handling 
 npm run test:announcements  # bell data mapping + unread badge (scripts/announcements.test.mjs)
 npm run test:offline        # tile bbox/corridor, estimates, cap, PRO gate (scripts/offline-maps.test.mjs)
 npm run test:place          # coordinate/Maps-URL parsing, ID abbreviations, distance (scripts/place-search.test.mjs)
+npm run test:snap           # Valhalla deviation guard + elevation-only enrichment (scripts/valhalla-snap.test.mjs)
 npm test                    # all of the above
 ```
 
 All of them transpile the real `src/lib/*.ts` with the `typescript` package and stub only the
-platform boundary (Supabase client factory / Capacitor bridge). The GPX tests need no stub:
+platform boundary (Supabase client factory / Capacitor bridge / `fetch`). The GPX tests need no stub:
 the parser avoids `DOMParser` on purpose. The GPS and power tests import `@turf/turf` from the
 transpiled copy in `/tmp`, so the harness pins that specifier to `import.meta.resolve`.
 
