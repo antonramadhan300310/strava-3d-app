@@ -59,7 +59,7 @@ Ada **dua provider** peta (`mapProvider.ts`): `opendata` (default, "OpenMap") da
 ### 2.3 Routing, Geocoding, Elevasi, Cuaca
 | Fungsi | Sumber | Catatan |
 | --- | --- | --- |
-| Routing `snap` | **Valhalla** (`valhalla1.openstreetmap.de`) → fallback **OSRM** (`router.project-osrm.org`) → fallback geodesik | `planRoute(waypoints, sportMode, routingMode)` di `routePlannerEngine.ts`. `offtrail` melewati router. |
+| Routing `snap` | **Valhalla** (`valhalla1.openstreetmap.de`) → fallback **OSRM** (`router.project-osrm.org`) → fallback geodesik | `planRouteSegment(from, to, sportMode, routingMode)` di `routePlannerEngine.ts` merencanakan **satu segmen**; `routeSegments.ts` menyimpan mode per segmen (`snap`/`straight`) sehingga toggle tidak menimpa segmen lama. `straight`/`offtrail` melewati router. Guard switchback: snap `>4×` jarak lurus **dan** `>1.500 m` lebih panjang → garis lurus. Hike memakai jarak 3D `sqrt(Δd²+Δz²)` (noise 1,5 m) dan **Naismith** 4,5 km/j + 10 mnt/100 m gain. |
 | Geocoding | **Photon** (`photon.komoot.io`, bbox Indonesia + bias pusat peta, 6 s timeout) → fallback **Nominatim** (`countrycodes=id`, `accept-language=id`) | `geocoding.ts`; parsing koordinat/link Google Maps + normalisasi singkatan di `placeSearch.ts` |
 | Elevasi rute | **Open-Meteo** (≤ 80 sampel) | Elevasi 0 saat offline |
 | Cuaca aktivitas | **Open-Meteo** forecast + archive | `weatherService.ts` |
@@ -160,6 +160,11 @@ flowchart TD
   persist sesi, dan pemulihan.
 - **`useFlyoverPlayback.ts`** — driver `requestAnimationFrame`; pembaruan peta tiap frame, state
   React (HUD/scrubber) di-throttle ~16 Hz.
+- **`useRouteBuilder.ts` + `routeSegments.ts`** — planner hybrid: `SegmentPlanState` menyimpan
+  waypoint, mode per segmen, dan geometri segmen yang sudah dihitung; menambah waypoint hanya
+  merencanakan segmen baru (`planRouteSegment`), Undo memotong satu waypoint + satu segmen.
+  `MapView` menerima `routeSegments` dan menggambar segmen `snap` solid serta `straight`
+  putus-putus. Ringkasan Hike memakai jarak 3D + Naismith.
 - **`FlyoverMap.tsx`** — handle imperatif `applyFrame`; memegang map, marker, garis dasar, dan
   gradient reveal progresif. `captureFrame()` menyalin buffer WebGL ke canvas 2D untuk poster.
 - **`mapStyleSanitizer.ts`** — menetralkan basemap untuk sepeda/lari/jalan; mode `hike` menambahkan

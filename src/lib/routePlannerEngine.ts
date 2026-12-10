@@ -1,8 +1,14 @@
 import { decodePolyline, type LngLat, type LngLatEle } from './polyline';
 import type { ActivityType } from './valhalla';
+import {
+  shouldFallbackToStraight,
+  type PlannedSegment,
+  type SegmentRoutingMode,
+} from './routeSegments';
 
 export type SportMode = ActivityType;
-export type RoutingMode = 'snap' | 'offtrail';
+/** `offtrail` is the legacy saved value; both non-snap values mean straight. */
+export type RoutingMode = SegmentRoutingMode | 'offtrail';
 export type RouteProvider = 'valhalla' | 'osrm' | 'straight';
 
 const VALHALLA_ROUTE_URL = 'https://valhalla1.openstreetmap.de/route';
@@ -351,6 +357,36 @@ export function elevationGainOf(coordinates: LngLatEle[]): number {
   return positiveGain(smoothElevations(coordinates.map((point) => point[2] ?? 0)));
 }
 
+/** Smoothed total descent, the Naismith descent adjustment input. */
+export function elevationLossOf(coordinates: LngLatEle[]): number {
+  if (coordinates.length < 2) return 0;
+  const heights = smoothElevations(coordinates.map((point) => point[2] ?? 0));
+  let loss = 0;
+  for (let i = 1; i < heights.length; i += 1) {
+    const delta = heights[i] - heights[i - 1];
+    if (delta < -0.5) loss -= delta;
+  }
+  return Math.round(loss);
+}
+
+/**
+ * Terrain-following length: `sqrt(Δd² + Δz²)` per step. Elevation jitter
+ * below 1.5 m is treated as flat ground so a noisy DEM cannot inflate a road
+ * hike into a mountain traverse.
+ */
+export function route3dDistanceMeters(coordinates: LngLatEle[]): number {
+  if (coordinates.length < 2) return 0;
+  const heights = smoothElevations(coordinates.map((point) => point[2] ?? 0));
+  let total = 0;
+  for (let i = 1; i < coordinates.length; i += 1) {
+    const planar = haversineMeters(coordinates[i - 1], coordinates[i]);
+    const rawDelta = heights[i] - heights[i - 1];
+    const vertical = Math.abs(rawDelta) < ELEVATION_NOISE_METERS ? 0 : rawDelta;
+    total += Math.sqrt(planar * planar + vertical * vertical);
+  }
+  return total;
+}
+
 export function buildElevationProfile(
   coordinates: LngLatEle[],
   maxSamples = MAX_PROFILE_SAMPLES,
@@ -387,9 +423,14 @@ const RUN_BASE_PACE_SECONDS_PER_KM = 6 * 60;
 const RUN_GRADE_PENALTY_SECONDS = 12;
 const WALKING_BASE_SPEED_KMH = 5;
 const WALKING_GRADE_PENALTY_SECONDS = 15;
-const HIKE_BASE_SPEED_KMH = 4;
-/** Naismith's Rule: +1 hour per 600 m of ascent. */
-const HIKE_ASCENT_HOURS_PER_METER = 1 / 600;
+/** Naismith's Rule uses a 4.5 km/h flat pace for hill walking. */
+const HIKE_BASE_SPEED_KMH = 4.5;
+/** +10 minutes for every 100 m of ascent (6 s per metre). */
+const HIKE_ASCENT_SECONDS_PER_METER = 6;
+/** A light descent penalty: +10 minutes per 1,000 m of steep loss. */
+const HIKE_DESCENT_SECONDS_PER_METER = 0.6;
+/** DEM jitter below this is noise and must not inflate the 3D distance. */
+const ELEVATION_NOISE_METERS = 1.5;
 
 export type SportEstimate = {
   durationSeconds: number;
@@ -397,13 +438,23 @@ export type SportEstimate = {
   paceSecondsPerKm: number;
 };
 
+export type SportEstimateOptions = {
+  /** Cumulative descent, used for the Naismith descent adjustment. */
+  descentMeters?: number;
+  /** Terrain-following distance; defaults to `distanceMeters`. */
+  distance3DMeters?: number;
+};
+
 export function estimateSportMetrics(
   sportMode: SportMode,
   distanceMeters: number,
   elevationGainMeters: number,
+  options: SportEstimateOptions = {},
 ): SportEstimate {
   const km = Math.max(distanceMeters, 0) / 1000;
   const gain = Math.max(elevationGainMeters, 0);
+  const descent = Math.max(options.descentMeters ?? 0, 0);
+  const terrainDistance = Math.max(options.distance3DMeters ?? distanceMeters, 0);
   const gradePercent = distanceMeters > 0 ? (gain / distanceMeters) * 100 : 0;
 
   let durationSeconds = 0;
@@ -427,8 +478,11 @@ export function estimateSportMetrics(
       break;
     }
     case 'hike': {
+      // Naismith: terrain distance at 4.5 km/h, plus 10 min per 100 m climbed.
       durationSeconds =
-        (km / HIKE_BASE_SPEED_KMH) * 3600 + gain * HIKE_ASCENT_HOURS_PER_METER * 3600;
+        (terrainDistance / 1000 / HIKE_BASE_SPEED_KMH) * 3600 +
+        gain * HIKE_ASCENT_SECONDS_PER_METER +
+        descent * HIKE_DESCENT_SECONDS_PER_METER;
       paceSecondsPerKm = km > 0 ? durationSeconds / km : 0;
       break;
     }
@@ -456,7 +510,7 @@ export function sportMetricLabels(sportMode: SportMode): {
     case 'walking':
       return { duration: 'Estimasi', secondary: 'Pace Jalan' };
     case 'hike':
-      return { duration: 'Estimasi', secondary: 'Pace Naik' };
+      return { duration: 'Naismith', secondary: 'Pace Naik' };
   }
 }
 
@@ -549,5 +603,88 @@ export async function planRoute(
     provider,
     routingMode,
     usedElevationFallback: usedFallback,
+  };
+}
+
+/**
+ * Plans one leg between two waypoints without touching any other leg.
+ *
+ * The smart fallback keeps switchbacks: a snapped shape up to 4x the direct
+ * distance (or one less than 1.5 km longer) is accepted, but a detour that
+ * leaves the mountain by road is replaced by the straight connector. Elevation
+ * is attached per leg so a later waypoint cannot re-sample an earlier leg.
+ */
+export async function planRouteSegment(
+  from: LngLat,
+  to: LngLat,
+  sportMode: SportMode,
+  routingMode: SegmentRoutingMode,
+): Promise<PlannedSegment> {
+  const [start, end] = sanitizeWaypoints([from, to]);
+  const straightDistanceMeters = start && end ? haversineMeters(start, end) : 0;
+
+  if (!start || !end || straightDistanceMeters < 0.5) {
+    return {
+      from: [from[0], from[1]],
+      to: [to[0], to[1]],
+      routingMode: 'straight',
+      requestedMode: routingMode,
+      coordinates: [],
+      distanceMeters: 0,
+      straightDistanceMeters: 0,
+      provider: 'straight',
+      usedStraightFallback: false,
+    };
+  }
+
+  let geometry: LngLat[] | null = null;
+  let provider: RouteProvider = 'straight';
+
+  if (routingMode === 'snap') {
+    try {
+      geometry = await requestValhalla([start, end], sportMode);
+      provider = 'valhalla';
+    } catch {
+      try {
+        geometry = await requestOsrm([start, end], sportMode);
+        provider = 'osrm';
+      } catch {
+        geometry = null;
+      }
+    }
+  }
+
+  let usedStraightFallback = false;
+  if (geometry && geometry.length >= 2) {
+    const snappedDistance = cumulativeDistances(geometry).at(-1) ?? 0;
+    if (shouldFallbackToStraight(snappedDistance, straightDistanceMeters)) {
+      geometry = null;
+      provider = 'straight';
+      usedStraightFallback = true;
+    }
+  }
+
+  if (!geometry || geometry.length < 2) {
+    geometry = buildStraightGeometry([start, end]);
+    provider = 'straight';
+  }
+
+  // A snap request that ends on the straight connector — timeout, unroutable
+  // point or extreme detour — is reported so the UI can show the friendly toast.
+  if (routingMode === 'snap' && provider === 'straight') usedStraightFallback = true;
+
+  const { coordinates } = await attachElevations(geometry);
+  const distanceMeters = Math.round(cumulativeDistances(geometry).at(-1) ?? 0);
+
+  return {
+    from: [start[0], start[1]],
+    to: [end[0], end[1]],
+    routingMode: provider === 'straight' ? 'straight' : 'snap',
+    requestedMode: routingMode,
+    coordinates,
+    distanceMeters,
+    straightDistanceMeters: Math.round(straightDistanceMeters),
+    provider,
+    usedStraightFallback,
   };
 }

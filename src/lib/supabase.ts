@@ -39,7 +39,7 @@ export type PlannedRoute = {
   elevationGain: number;
   durationSeconds: number;
   coordinates: LngLatEle[];
-  routingMode?: 'snap' | 'offtrail';
+  routingMode?: 'snap' | 'offtrail' | 'hybrid';
   elevationProfile?: { distanceMeters: number; elevationMeters: number }[];
   /** Set when the route was copied from a curated recommendation. */
   curatedRouteId?: string;

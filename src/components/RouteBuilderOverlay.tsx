@@ -182,6 +182,7 @@ export default function RouteBuilderOverlay({
               <div className="pointer-events-auto w-[calc(100%-5.5rem)] max-w-md self-start">
                 <MetricsCard
                   distanceMeters={builder.metrics.distanceMeters}
+                  distanceLabel={builder.activityType === 'hike' ? 'Jarak 3D' : 'Jarak'}
                   elevationGainMeters={builder.metrics.elevationGainMeters}
                   durationSeconds={builder.metrics.durationSeconds}
                   speedKmh={builder.metrics.estimate.speedKmh}
@@ -256,9 +257,9 @@ export default function RouteBuilderOverlay({
               <Route size={16} />
             </RoutingModeButton>
             <RoutingModeButton
-              active={builder.routingMode === 'offtrail'}
+              active={builder.routingMode === 'straight'}
               label="Garis Lurus (Off-Trail)"
-              onClick={() => builder.changeRoutingMode('offtrail')}
+              onClick={() => builder.changeRoutingMode('straight')}
             >
               <MoveRight size={16} />
             </RoutingModeButton>
@@ -446,6 +447,7 @@ function SubTabButton({
 
 function MetricsCard({
   distanceMeters,
+  distanceLabel,
   elevationGainMeters,
   durationSeconds,
   speedKmh,
@@ -455,6 +457,7 @@ function MetricsCard({
   onInfo,
 }: {
   distanceMeters: number;
+  distanceLabel: string;
   elevationGainMeters: number;
   durationSeconds: number;
   speedKmh: number;
@@ -470,7 +473,7 @@ function MetricsCard({
   return (
     <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#151B1D]/90 px-3 py-2.5 text-slate-100 shadow-2xl backdrop-blur">
       <div className="grid grid-cols-4 gap-1">
-        <Metric label="Jarak" value={`${(distanceMeters / 1000).toFixed(2)} km`} />
+        <Metric label={distanceLabel} value={`${(distanceMeters / 1000).toFixed(2)} km`} />
         <Metric label="Tanjakan" value={`+${Math.round(elevationGainMeters)} m`} accent />
         <Metric label={labels.duration} value={formatDuration(durationSeconds)} accent />
         <Metric label={labels.secondary} value={secondaryValue} />
