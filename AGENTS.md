@@ -126,7 +126,12 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   `push(fix, { backfill: true })` is the native-buffer replay path: a historical fix older
   than the newest accepted one is inserted at its chronological position (duplicates with the
   same timestamp are still `stale`) instead of being rejected, so a live fix that arrives
-  before the buffer can never erase the screen-off stretch. `trackGapWarning` flags a
+  before the buffer can never erase the screen-off stretch. A **cold-start anchor validation** keeps a
+  cached first fix out of the track: a fix that jumps > 150 m from the only point recorded so far at
+  > 120 km/h (or above the sport's spike limit) is held instead of locked, and once the next fix agrees
+  with it the stale point #1 is dropped and the held fix becomes the real start, so the jump never
+  reaches the distance or the average speed. `dropColdStartOutlier` repeats the check in
+  `cleanupRecordedPolyline` as a save-time safety net. `trackGapWarning` flags a
   multi-minute recording with ≤ 3 points or a > 1.5 km jump between consecutive points.
   A light accuracy-weighted EMA (`smoothingAlpha` 0.25 → 0.95) follows corners and smooths a
   pocket fix harder than a clean one. Altitudes go through a 5-fix average and
@@ -149,7 +154,11 @@ dev server before building, and delete `.next/` before restarting it afterwards.
 - `src/hooks/useActivityRecorder.ts` owns the `auto-paused` phase: the clock is paused and the
   watcher, the foreground service and the wake lock keep running so the next fix can resume
   the session by itself. Fixes that arrive while idle (preview) or manually paused never
-  enter the filter; auto-paused fixes always do. `visibilitychange`/`focus`/`online` recompute
+  enter the filter; auto-paused fixes always do. `start()` records the exact Start tap in
+  `recordingStartTimeRef`, empties the native buffer and rebuilds the filter before the session
+  accepts samples, and `handleSample()` refuses every fix (live **or** buffer) that is older than
+  that timestamp minus a 3 s jitter tolerance (`isFixBeforeSessionStart`), so the last known
+  location of the previous ride can never become point #1. `visibilitychange`/`focus`/`online` recompute
   the duration from the wall clock and drain the native buffer. `src/lib/recorderSettings.ts`
   stores the toggle (`allmova_auto_pause`, default on); disabling it while auto-paused resumes
   immediately, otherwise nothing would notice the speed rising again. `finish()` no longer
@@ -380,7 +389,7 @@ dev server before building, and delete `.next/` before restarting it afterwards.
 npm run test:subscription   # plan state + Postgres timestamp parsing (scripts/subscription-plan.test.mjs)
 npm run test:gpx            # GPX parser + generator (scripts/gpx.test.mjs)
 npm run test:ota            # OTA download path (scripts/ota-updater.test.mjs)
-npm run test:gps            # filter, 100 m gate, backfill replay, gap-safe spike, wall-clock clock, auto-pause (scripts/gps-filter.test.mjs)
+npm run test:gps            # filter, 100 m gate, backfill replay, gap-safe spike, cold-start anchor, wall-clock clock, auto-pause (scripts/gps-filter.test.mjs)
 npm run test:power          # cycling power estimate clamp + gap/spike handling (scripts/power-estimate.test.mjs)
 npm run test:announcements  # bell data mapping + unread badge (scripts/announcements.test.mjs)
 npm run test:offline        # tile bbox/corridor, estimates, cap, PRO gate (scripts/offline-maps.test.mjs)

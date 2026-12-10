@@ -32,6 +32,24 @@ export const GPS_SPIKE_MAX_GAP_SECONDS = 15;
 /** A jump measured over less than this is also judged by its distance alone. */
 const SPIKE_WINDOW_MS = 2000;
 
+/**
+ * A cold start can deliver a cached position from the previous ride as the very
+ * first fix. Such a jump is only believed when it is both long and fast, so the
+ * normal few metres of start-up jitter are never treated as a cold start.
+ */
+export const COLD_START_JUMP_MIN_METERS = 150;
+export const COLD_START_JUMP_MIN_KMH = 120;
+
+/** A following fix this close to a held candidate confirms it as the real start. */
+const COLD_START_CONFIRM_METERS = 250;
+
+/**
+ * Tolerance for a fix timestamp that sits just before Start. GNSS clocks and
+ * the native bridge can jitter by a second or two, so only a fix clearly older
+ * than the session is a cached position from the previous ride.
+ */
+export const RECORDING_START_TOLERANCE_MS = 3000;
+
 /** Below this speed the session is considered standing still. */
 const AUTO_PAUSE_SPEED_KMH: Record<ActivityType, number> = {
   cycling: 2.5,
@@ -89,7 +107,7 @@ export type GpsFix = {
   time: number;
 };
 
-export type GpsFilterReason = 'accuracy' | 'stale' | 'spike';
+export type GpsFilterReason = 'accuracy' | 'stale' | 'spike' | 'cold-start';
 
 export type GpsFilterResult = {
   accepted: boolean;
@@ -140,6 +158,24 @@ export function autoPauseSpeedKmh(activityType: ActivityType): number {
 
 function metersBetween(a: { lng: number; lat: number }, b: { lng: number; lat: number }): number {
   return turfDistance([a.lng, a.lat], [b.lng, b.lat], { units: 'meters' });
+}
+
+/**
+ * True when a fix predates the active recording session.
+ *
+ * Android can hand the last known location of a previous ride to the watcher
+ * right after Start. Its timestamp gives it away, and rejecting it here keeps a
+ * 7 km jump out of the track before it can become point #1. `sessionStartTime`
+ * of 0 means no session (preview) and never rejects.
+ */
+export function isFixBeforeSessionStart(
+  fixTime: number,
+  sessionStartTime: number,
+  toleranceMs = RECORDING_START_TOLERANCE_MS,
+): boolean {
+  if (!Number.isFinite(sessionStartTime) || sessionStartTime <= 0) return false;
+  if (!Number.isFinite(fixTime)) return true;
+  return fixTime < sessionStartTime - toleranceMs;
 }
 
 /**
@@ -366,6 +402,118 @@ export function createGpsFilter(activityType: ActivityType = 'cycling'): GpsFilt
     }
   };
 
+  /**
+   * A fix that is far and fast away from the only point recorded so far is a
+   * cold-start jump: that point is a cached position from the previous ride and
+   * this fix is the real start.
+   */
+  const isColdStartJump = (anchor: GpsFix, fix: GpsFix): boolean => {
+    const moved = metersBetween(anchor, fix);
+    if (moved <= COLD_START_JUMP_MIN_METERS) return false;
+    const seconds = (fix.time - anchor.time) / 1000;
+    if (!(seconds > 0)) return true;
+    const implied = (moved / seconds) * 3.6;
+    return implied > COLD_START_JUMP_MIN_KMH || implied > spikeSpeedLimitKmh(currentType);
+  };
+
+  /** A fix that agrees with `reference`: nearby, or a speed the sport can do. */
+  const agreesWith = (reference: GpsFix, fix: GpsFix): boolean => {
+    const moved = metersBetween(reference, fix);
+    if (moved <= COLD_START_CONFIRM_METERS) return true;
+    const seconds = (fix.time - reference.time) / 1000;
+    if (!(seconds > 0)) return false;
+    return (moved / seconds) * 3.6 <= spikeSpeedLimitKmh(currentType);
+  };
+
+  /** A fix held while the very first point is still unconfirmed. */
+  let coldStartCandidate: GpsFix | null = null;
+
+  /**
+   * Gate-free tail of `push`: speed, smoothing, elevation and append.
+   * `forceAnchor` accepts the fix as the new first point of the track.
+   */
+  const acceptFix = (
+    fix: GpsFix,
+    forceAnchor: boolean,
+    reject: (reason: GpsFilterReason) => GpsFilterResult,
+  ): GpsFilterResult => {
+    // A long gap means the signal was lost, not that the athlete teleported.
+    // The first valid fix afterwards is accepted untouched as the new reference,
+    // so one tunnel or one pocket cannot blind the rest of the ride.
+    let gapReset = false;
+    if (!forceAnchor && lastAcceptedRaw) {
+      const seconds = (fix.time - lastAcceptedRaw.time) / 1000;
+      gapReset = seconds > GPS_SPIKE_MAX_GAP_SECONDS;
+      const moved = metersBetween(lastAcceptedRaw, fix);
+
+      if (!gapReset) {
+        const spikeLimit = spikeSpeedLimitKmh(currentType);
+
+        // Compare over the elapsed time with a one-second floor, so a burst of
+        // fixes a few hundred milliseconds apart is not read as a rocket.
+        const implied = (moved / Math.max(seconds, 1)) * 3.6;
+        // A jump inside the spike window must also fit the distance the sport
+        // can physically cover in that time, even when timestamps are close.
+        const tooFar = seconds * 1000 <= SPIKE_WINDOW_MS && moved > (spikeLimit / 3.6) * 2;
+        if (implied > spikeLimit || tooFar) {
+          // A spike next to the only point may mean that point is a cached
+          // position: hold it so the next agreeing fix can re-anchor the start.
+          if (accepted.length === 1 && moved > COLD_START_JUMP_MIN_METERS) {
+            coldStartCandidate = fix;
+            recentRaw = [];
+          }
+          return reject('spike');
+        }
+      } else if (accepted.length === 1 && isColdStartJump(lastAcceptedRaw, fix)) {
+        coldStartCandidate = fix;
+        recentRaw = [];
+        return reject('cold-start');
+      }
+    }
+
+    // Past the gates the fix is a plausible position, so it becomes the
+    // reference for the next speed reading.
+    const instant = instantSpeedKmh(fix);
+    if (instant !== null) {
+      speedKmh =
+        speedKmh === 0 || gapReset
+          ? instant
+          : speedKmh * (1 - SPEED_SMOOTHING) + instant * SPEED_SMOOTHING;
+    }
+    rememberRaw(fix);
+
+    const previous = accepted[accepted.length - 1];
+    let lng = fix.lng;
+    let lat = fix.lat;
+
+    if (previous && !gapReset) {
+      const alpha = smoothingAlpha(metersBetween(previous, fix), fix.accuracy);
+      lng = previous.lng + alpha * (fix.lng - previous.lng);
+      lat = previous.lat + alpha * (fix.lat - previous.lat);
+    }
+
+    let ele: number | null = null;
+    if (fix.altitude !== null && Number.isFinite(fix.altitude)) {
+      elevationWindow.push(fix.altitude);
+      if (elevationWindow.length > ELEVATION_WINDOW) elevationWindow.shift();
+      const sum = elevationWindow.reduce((total, value) => total + value, 0);
+      ele = Math.round((sum / elevationWindow.length) * 10) / 10;
+    }
+
+    const point: AcceptedPoint = {
+      lng,
+      lat,
+      ele,
+      time: fix.time,
+      accuracy: fix.accuracy,
+      speed: fix.speed,
+    };
+    accepted.push(point);
+    lastAcceptedRaw = fix;
+
+    return { accepted: true, reason: null, point, speedKmh, instantSpeedKmh: instant };
+  };
+
   const push = (fix: GpsFix, options?: GpsPushOptions): GpsFilterResult => {
     const backfill = options?.backfill === true;
     /** Latest measured speed of this fix, shared with the rejection results. */
@@ -415,78 +563,39 @@ export function createGpsFilter(activityType: ActivityType = 'cycling'): GpsFilt
       return { accepted: true, reason: null, point, speedKmh, instantSpeedKmh: measuredKmh };
     }
 
-    // A long gap means the signal was lost, not that the athlete teleported.
-    // The first valid fix afterwards is accepted untouched as the new reference,
-    // so one tunnel or one pocket cannot blind the rest of the ride.
-    let gapReset = false;
-    if (lastAcceptedRaw) {
-      const seconds = (fix.time - lastAcceptedRaw.time) / 1000;
-      gapReset = seconds > GPS_SPIKE_MAX_GAP_SECONDS;
-      if (!gapReset) {
-        const moved = metersBetween(lastAcceptedRaw, fix);
-        const spikeLimit = spikeSpeedLimitKmh(currentType);
-
-        // Compare over the elapsed time with a one-second floor, so a burst of
-        // fixes a few hundred milliseconds apart is not read as a rocket.
-        const implied = (moved / Math.max(seconds, 1)) * 3.6;
-        if (implied > spikeLimit) return reject('spike');
-
-        // A jump inside the spike window must also fit the distance the sport
-        // can physically cover in that time, even when timestamps are close.
-        if (seconds * 1000 <= SPIKE_WINDOW_MS && moved > (spikeLimit / 3.6) * 2) {
-          return reject('spike');
-        }
+    // A held cold-start candidate is resolved before any other gate: it is the
+    // fix that disagreed with point #1, and the next fixes decide which of the
+    // two is the real start.
+    if (coldStartCandidate) {
+      const candidate = coldStartCandidate;
+      if (agreesWith(candidate, fix)) {
+        coldStartCandidate = null;
+        // Point #1 was the cached position. Drop it and re-anchor on the
+        // confirmed fix so the jump never reaches the track or the distance.
+        accepted = [];
+        lastAcceptedRaw = null;
+        recentRaw = [];
+        speedKmh = 0;
+        elevationWindow = [];
+        acceptFix(candidate, true, reject);
+      } else if (lastAcceptedRaw && agreesWith(lastAcceptedRaw, fix)) {
+        // Point #1 was real after all; the held fix was the outlier.
+        coldStartCandidate = null;
+      } else {
+        coldStartCandidate = fix;
+        recentRaw = [];
+        return reject('cold-start');
       }
     }
 
-    // Past the gates the fix is a plausible position, so it becomes the
-    // reference for the next speed reading.
-    const instant = instantSpeedKmh(fix);
-    measuredKmh = instant;
-    if (instant !== null) {
-      speedKmh =
-        speedKmh === 0 || gapReset
-          ? instant
-          : speedKmh * (1 - SPEED_SMOOTHING) + instant * SPEED_SMOOTHING;
-    }
-    rememberRaw(fix);
-
-    const previous = accepted[accepted.length - 1];
-    let lng = fix.lng;
-    let lat = fix.lat;
-
-    if (previous && !gapReset) {
-      const alpha = smoothingAlpha(metersBetween(previous, fix), fix.accuracy);
-      lng = previous.lng + alpha * (fix.lng - previous.lng);
-      lat = previous.lat + alpha * (fix.lat - previous.lat);
-    }
-
-    let ele: number | null = null;
-    if (fix.altitude !== null && Number.isFinite(fix.altitude)) {
-      elevationWindow.push(fix.altitude);
-      if (elevationWindow.length > ELEVATION_WINDOW) elevationWindow.shift();
-      const sum = elevationWindow.reduce((total, value) => total + value, 0);
-      ele = Math.round((sum / elevationWindow.length) * 10) / 10;
-    }
-
-    const point: AcceptedPoint = {
-      lng,
-      lat,
-      ele,
-      time: fix.time,
-      accuracy: fix.accuracy,
-      speed: fix.speed,
-    };
-    accepted.push(point);
-    lastAcceptedRaw = fix;
-
-    return { accepted: true, reason: null, point, speedKmh, instantSpeedKmh: instant };
+    return acceptFix(fix, false, reject);
   };
 
   const reset = (points: AcceptedPoint[] = []): void => {
     accepted = points.map((point) => ({ ...point }));
     lastAcceptedRaw = accepted.length ? toFix(accepted[accepted.length - 1]) : null;
     recentRaw = [];
+    coldStartCandidate = null;
     speedKmh = 0;
     elevationWindow = accepted
       .slice(-ELEVATION_WINDOW)
@@ -599,14 +708,47 @@ function collapseStationaryTail(points: AcceptedPoint[]): AcceptedPoint[] {
 }
 
 /**
- * Final polish applied when the athlete taps *Selesai & Simpan*: the trailing
- * stationary cluster is collapsed and collinear points are dropped. The first
- * and last point are always kept so the start time and the finish stay exact.
+ * Safety net for a track that still starts with a cached position.
+ *
+ * When point #1 is a long, fast jump away from point #2 and points #2 and #3
+ * agree with each other, point #1 is the outlier and is dropped so it cannot
+ * inflate the distance or the average speed.
+ */
+export function dropColdStartOutlier<T extends { lng: number; lat: number; time: number }>(
+  points: T[],
+): T[] {
+  if (points.length < 3) return points;
+
+  const [first, second, third] = points;
+  const jump = metersBetween(first, second);
+  if (jump <= COLD_START_JUMP_MIN_METERS) return points;
+
+  const seconds = (second.time - first.time) / 1000;
+  const implied = seconds > 0 ? (jump / seconds) * 3.6 : Number.POSITIVE_INFINITY;
+  if (implied <= COLD_START_JUMP_MIN_KMH) return points;
+
+  const confirm = metersBetween(second, third);
+  const confirmSeconds = (third.time - second.time) / 1000;
+  const confirmImplied =
+    confirmSeconds > 0 ? (confirm / confirmSeconds) * 3.6 : Number.POSITIVE_INFINITY;
+  if (confirm > COLD_START_CONFIRM_METERS && confirmImplied > COLD_START_JUMP_MIN_KMH) {
+    return points;
+  }
+
+  return points.slice(1);
+}
+
+/**
+ * Final polish applied when the athlete taps *Selesai & Simpan*: a cached first
+ * point is dropped, the trailing stationary cluster is collapsed and collinear
+ * points are dropped. The first (real) and last point are always kept so the
+ * start time and the finish stay exact.
  */
 export function cleanupRecordedPolyline(points: AcceptedPoint[]): AcceptedPoint[] {
   if (points.length < 3) return points.map((point) => ({ ...point }));
 
-  const collapsed = collapseStationaryTail(points);
+  const anchored = dropColdStartOutlier(points);
+  const collapsed = collapseStationaryTail(anchored);
   const simplified = simplifyTrack(collapsed);
   if (simplified.length < 2) return points.map((point) => ({ ...point }));
   return simplified;
