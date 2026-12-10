@@ -56,8 +56,14 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   Photon first with `bbox=95.0,-11.0,141.0,6.0` and `lat`/`lon` bias, 6 s timeout, then
   Nominatim (`countrycodes=id`, `accept-language=id`, `viewbox` around the map centre);
   results are de-duplicated, ranked by name relevance then distance, capped at 5 and carry a
-  distance label. `RouteSearchBar` debounces 300 ms with an `AbortController`, shows the instant
-  paste card (badge **Koordinat / Link Maps**) above the results, offers a Paste/X button, and
+  distance label. Short links are followed server-side: `resolveShortMapLink(rawUrl, signal)`
+  calls `https://allmova.vercel.app/api/resolve-map-link?url=…` (6 s timeout, abortable) and
+  returns a ready `CoordinateMatch` (badge **Koordinat / Link Maps**, label from the payload or
+  `"Lokasi Google Maps"`), or `{ ok: false, reason: 'unavailable' | 'aborted' }` — it never
+  throws, so an offline device just sees the friendly fallback message. `RouteSearchBar`
+  debounces 300 ms with an `AbortController`, shows the instant paste card (badge
+  **Koordinat / Link Maps**) with its distance from the map centre above the results, shows
+  "Membaca link Google Maps..." while a short link resolves, offers a Paste/X button, and
   renders the dropdown in a `createPortal` (`z-[9998]`) so map controls and `BottomNav` cannot
   cover it.
 - `src/lib/gpx.ts` — import/export of GPX. `parseGpx` is a DOM-free tolerant scanner (not
@@ -450,6 +456,10 @@ Recently shipped and stable on `main`:
   biases Photon to Indonesia (`bbox`) and the map centre, falls back to Nominatim, ranks by
   relevance + distance and labels each row (`2,4 km`); `RouteSearchBar` shows the instant
   **Koordinat / Link Maps** card, a Paste/X button and a portal dropdown.
+- **Short Google Maps link resolver** — `resolveShortMapLink` in `geocoding.ts` follows
+  `maps.app.goo.gl` / `goo.gl/maps` through `https://allmova.vercel.app/api/resolve-map-link`
+  (6 s timeout, `AbortSignal`, never throws); `RouteSearchBar` shows "Membaca link Google
+  Maps..." and falls back to the friendly message when the server or the network says no.
 
 Key lessons: raw `LocationManager` goes silent with the screen off → use `FusedLocationProviderClient`;
 a backgrounded WebView freezes `setInterval` → derive durations from `Date.now()`; an over-aggressive
