@@ -35,6 +35,7 @@ import {
 import { updateRouteEndpointMarkers } from '@/lib/routeEndpoints';
 import { createGuideEndpointElement } from '@/lib/guideRoute';
 import { isValidLngLat } from '@/lib/routeCoordinates';
+import type { RouteSegmentForMap } from '@/lib/routeSegments';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
 const TERRAIN_SOURCE_ID = 'terrain-source';
@@ -42,6 +43,9 @@ const HILLSHADE_LAYER_ID = 'map-hillshade';
 const ROUTE_SOURCE_ID = 'route-line';
 const ROUTE_CASING_LAYER_ID = 'route-line-casing';
 const ROUTE_LAYER_ID = 'route-line-layer';
+const ROUTE_OFFTRAIL_SOURCE_ID = 'route-offtrail-line';
+const ROUTE_OFFTRAIL_CASING_LAYER_ID = 'route-offtrail-casing';
+const ROUTE_OFFTRAIL_LAYER_ID = 'route-offtrail-layer';
 const ROUTE_COLOR = '#B9F51E';
 const TRACK_SOURCE_ID = 'live-track';
 const TRACK_CASING_LAYER_ID = 'live-track-casing';
@@ -83,6 +87,8 @@ type Props = {
   active: boolean;
   waypoints?: LngLat[];
   route?: LngLatEle[] | null;
+  /** Per-leg planner modes: solid for `snap`, dashed for `straight`. */
+  routeSegments?: RouteSegmentForMap[] | null;
   onMapClick?: (lngLat: LngLat) => void;
   /** Latest GPS fix, drawn as the blue dot with an accuracy halo. */
   livePosition?: { lng: number; lat: number; accuracy: number } | null;
@@ -123,6 +129,11 @@ const EMPTY_LINE: GeoJSON.Feature<GeoJSON.LineString> = {
   geometry: { type: 'LineString', coordinates: [] },
 };
 
+const EMPTY_LINES: GeoJSON.FeatureCollection<GeoJSON.LineString> = {
+  type: 'FeatureCollection',
+  features: [],
+};
+
 const EMPTY_TRACK: GeoJSON.Feature<GeoJSON.LineString> = {
   type: 'Feature',
   properties: {},
@@ -147,6 +158,7 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
     active,
     waypoints = [],
     route = null,
+    routeSegments = null,
     onMapClick,
     livePosition = null,
     liveTrack = null,
@@ -174,6 +186,7 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
   const userMarkerKeyRef = useRef<string | null>(null);
   const haloRef = useRef<HTMLDivElement | null>(null);
   const routeRef = useRef<LngLatEle[] | null>(route);
+  const routeSegmentsRef = useRef<RouteSegmentForMap[] | null>(routeSegments);
   const trackRef = useRef<LngLatEle[] | null>(liveTrack);
   const clickRef = useRef(onMapClick);
   const positionRef = useRef(livePosition);
@@ -197,6 +210,7 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
   const appliedStyleRef = useRef(`${provider}:outdoor`);
 
   routeRef.current = route;
+  routeSegmentsRef.current = routeSegments;
   trackRef.current = liveTrack;
   guideRef.current = guideRoute;
   clickRef.current = onMapClick;
@@ -286,6 +300,42 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
           },
         });
       }
+      // Off-trail legs reuse the neon line but dashed, so the planner shows at a
+      // glance which parts follow a mapped path and which cut straight across.
+      if (!map.getSource(ROUTE_OFFTRAIL_SOURCE_ID)) {
+        map.addSource(ROUTE_OFFTRAIL_SOURCE_ID, {
+          type: 'geojson',
+          data: EMPTY_LINES,
+        });
+      }
+      if (!map.getLayer(ROUTE_OFFTRAIL_CASING_LAYER_ID)) {
+        map.addLayer({
+          id: ROUTE_OFFTRAIL_CASING_LAYER_ID,
+          type: 'line',
+          source: ROUTE_OFFTRAIL_SOURCE_ID,
+          layout: { 'line-join': 'round', 'line-cap': 'butt' },
+          paint: {
+            'line-color': '#0D1112',
+            'line-width': ['interpolate', ['linear'], ['zoom'], 10, 7.5, 14, 10, 18, 12.5],
+            'line-opacity': 0.94,
+            'line-dasharray': [2, 1.6],
+          },
+        });
+      }
+      if (!map.getLayer(ROUTE_OFFTRAIL_LAYER_ID)) {
+        map.addLayer({
+          id: ROUTE_OFFTRAIL_LAYER_ID,
+          type: 'line',
+          source: ROUTE_OFFTRAIL_SOURCE_ID,
+          layout: { 'line-join': 'round', 'line-cap': 'butt' },
+          paint: {
+            'line-color': ROUTE_COLOR,
+            'line-width': ['interpolate', ['linear'], ['zoom'], 10, 4.8, 14, 6.8, 18, 8.5],
+            'line-opacity': 1,
+            'line-dasharray': [2, 1.6],
+          },
+        });
+      }
       if (!map.getSource(TRACK_SOURCE_ID)) {
         map.addSource(TRACK_SOURCE_ID, {
           type: 'geojson',
@@ -311,7 +361,7 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
           paint: { 'line-color': TRACK_COLOR, 'line-width': 6 },
         });
       }
-      applyRoute(map, routeRef.current);
+      applyRoute(map, routeRef.current, routeSegmentsRef.current);
       applyTrack(map, trackRef.current);
       ensureHeatmapLayers(map);
       appliedHeatmapRef.current = { lines: null };
@@ -483,8 +533,8 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
   }, [active]);
 
   useEffect(() => {
-    if (mapRef.current) applyRoute(mapRef.current, route);
-  }, [route]);
+    if (mapRef.current) applyRoute(mapRef.current, route, routeSegments);
+  }, [route, routeSegments]);
 
   // Switching sport repaints the same basemap instead of reloading the style.
   useEffect(() => {
@@ -841,10 +891,36 @@ function applyGuideRoute(map: maplibregl.Map, guideRoute: LngLat[] | null) {
   });
 }
 
-function applyRoute(map: maplibregl.Map, route: LngLatEle[] | null) {
+function applyRoute(
+  map: maplibregl.Map,
+  route: LngLatEle[] | null,
+  segments: RouteSegmentForMap[] | null = null,
+) {
   const source = map.getSource(ROUTE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
-  if (!source) return;
-  source.setData({
+  const offTrailSource = map.getSource(ROUTE_OFFTRAIL_SOURCE_ID) as
+    | maplibregl.GeoJSONSource
+    | undefined;
+
+  if (segments && segments.length > 0) {
+    // Solid line only covers snapped legs; off-trail legs get the dashed layer
+    // so neither pass draws over the other.
+    const features = (mode: RouteSegmentForMap['mode']) =>
+      segments
+        .filter((segment) => segment.mode === mode && segment.coordinates.length > 1)
+        .map(
+          (segment): GeoJSON.Feature<GeoJSON.LineString> => ({
+            type: 'Feature',
+            properties: {},
+            geometry: { type: 'LineString', coordinates: segment.coordinates },
+          }),
+        );
+
+    source?.setData({ type: 'FeatureCollection', features: features('snap') });
+    offTrailSource?.setData({ type: 'FeatureCollection', features: features('straight') });
+    return;
+  }
+
+  source?.setData({
     type: 'Feature',
     properties: {},
     geometry: {
@@ -852,6 +928,7 @@ function applyRoute(map: maplibregl.Map, route: LngLatEle[] | null) {
       coordinates: route && route.length > 1 ? route.map(toLngLatEle) : [],
     },
   });
+  offTrailSource?.setData(EMPTY_LINES);
 }
 
 function applyTrack(map: maplibregl.Map, track: LngLatEle[] | null) {

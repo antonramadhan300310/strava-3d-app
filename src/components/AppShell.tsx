@@ -359,6 +359,7 @@ function TrackerApp() {
           active={!isActivities}
           waypoints={isRoutes ? builder.waypoints : []}
           route={isRoutes ? builder.coordinates : null}
+          routeSegments={isRoutes ? builder.mapSegments : null}
           onMapClick={isRoutes && routesSubTab === 'mine' ? builder.addWaypoint : undefined}
           livePosition={liveGps ? recorder.livePosition : null}
           liveTrack={liveGps ? recorder.track : null}

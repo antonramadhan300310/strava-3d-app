@@ -6,14 +6,27 @@ import { getProfile, type ActivityType } from '@/lib/valhalla';
 import {
   buildElevationProfile,
   elevationGainOf,
+  elevationLossOf,
   estimateSportMetrics,
   haversineMeters,
-  planRoute,
+  planRouteSegment,
+  route3dDistanceMeters,
   type ElevationSample,
-  type PlannedRouteResult,
-  type RoutingMode,
   type SportEstimate,
 } from '@/lib/routePlannerEngine';
+import {
+  appendPlannedSegments,
+  appendWaypoint,
+  defaultRoutingModeForSport,
+  emptySegmentPlan,
+  mergeSegmentCoordinates,
+  routeSegmentsForMap,
+  summarizeRoutingMode,
+  undoLastWaypoint,
+  type PlannedSegment,
+  type SegmentPlanState,
+  type SegmentRoutingMode,
+} from '@/lib/routeSegments';
 import { buildGpx, gpxFileName, readGpxFile } from '@/lib/gpx';
 import { exportGpxFile, gpxExportMessage } from '@/lib/exportGpx';
 import { isSupabaseConfigured, savePlannedRoute } from '@/lib/supabase';
@@ -43,107 +56,151 @@ function geometryLength(coordinates: LngLatEle[]): number {
 
 export function useRouteBuilder(mapRef: React.RefObject<MapViewHandle | null>) {
   const { user } = useAuth();
-  const [waypoints, setWaypoints] = useState<LngLat[]>([]);
+  const [plan, setPlan] = useState<SegmentPlanState>(emptySegmentPlan);
   const [activityType, setActivityType] = useState<ActivityType>('cycling');
-  const [routingMode, setRoutingMode] = useState<RoutingMode>('snap');
-  const [routed, setRouted] = useState<PlannedRouteResult | null>(null);
+  const [routingMode, setRoutingMode] = useState<SegmentRoutingMode>('snap');
   const [imported, setImported] = useState<ImportedRoute | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const requestId = useRef(0);
+  // The map tap handler must see the toggle value immediately, before the
+  // state update that renders the active button has committed.
+  const routingModeRef = useRef<SegmentRoutingMode>(routingMode);
 
-  const coordinates = imported?.coordinates ?? routed?.coordinates ?? null;
+  useEffect(() => {
+    routingModeRef.current = routingMode;
+  }, [routingMode]);
+
+  const mergedCoordinates = useMemo<LngLatEle[] | null>(() => {
+    if (plan.segments.length === 0) return null;
+    return mergeSegmentCoordinates(plan.segments);
+  }, [plan.segments]);
+
+  const coordinates = imported?.coordinates ?? mergedCoordinates;
 
   useEffect(() => {
     if (imported) return;
 
+    const { waypoints, segmentModes, segments } = plan;
+
     if (waypoints.length < 2) {
-      setRouted(null);
+      if (segments.length > 0) setPlan((current) => ({ ...current, segments: [] }));
+      setLoading(false);
+      return;
+    }
+
+    const missing = waypoints.length - 1 - segments.length;
+    if (missing <= 0) {
       setLoading(false);
       return;
     }
 
     const id = ++requestId.current;
+    let cancelled = false;
     setLoading(true);
     setError(null);
 
-    planRoute(waypoints, activityType, routingMode)
-      .then((result) => {
-        if (id !== requestId.current) return;
-        setRouted(result);
-        if (result.provider === 'straight' && routingMode === 'snap') {
-          setInfo('Jalur tidak ditemukan, rute disambung garis lurus.');
-        } else if (result.provider === 'osrm') {
+    void (async () => {
+      const planned: PlannedSegment[] = [];
+      let fellBack = false;
+      try {
+        for (let index = segments.length; index < waypoints.length - 1; index += 1) {
+          const segment = await planRouteSegment(
+            waypoints[index],
+            waypoints[index + 1],
+            activityType,
+            segmentModes[index] ?? 'snap',
+          );
+          if (cancelled || id !== requestId.current) return;
+          planned.push(segment);
+          if (segment.usedStraightFallback) fellBack = true;
+        }
+
+        setPlan((current) => appendPlannedSegments(current, planned));
+        if (fellBack) {
+          setInfo('Jalur peta tidak ditemukan, memakai garis lurus.');
+        } else if (planned.some((segment) => segment.provider === 'osrm')) {
           setInfo('Rute dihitung lewat server cadangan (OSRM).');
         }
-      })
-      .catch((cause: unknown) => {
-        if (id !== requestId.current) return;
-        setRouted(null);
+      } catch (cause) {
+        if (cancelled || id !== requestId.current) return;
         setError(cause instanceof Error ? cause.message : 'Rute gagal dihitung.');
-      })
-      .finally(() => {
+      } finally {
         if (id === requestId.current) setLoading(false);
-      });
-  }, [waypoints, activityType, routingMode, imported]);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [plan, activityType, imported]);
 
   const metrics = useMemo<RouteMetrics | null>(() => {
     if (!coordinates || coordinates.length < 2) return null;
 
-    const distanceMeters = imported
-      ? geometryLength(coordinates)
-      : (routed?.distanceMeters ?? geometryLength(coordinates));
-    // Imported GPX keeps its own elevations; planned routes carry sampled DEM.
-    const elevationGainMeters = imported
-      ? elevationGainOf(coordinates)
-      : (routed?.elevationGainMeters ?? elevationGainOf(coordinates));
+    // Hike reports the terrain-following distance; other sports stay planar.
+    const distanceMeters =
+      activityType === 'hike' ? route3dDistanceMeters(coordinates) : geometryLength(coordinates);
+    const elevationGainMeters = elevationGainOf(coordinates);
+    const descentMeters = activityType === 'hike' ? elevationLossOf(coordinates) : 0;
 
-    const estimate = estimateSportMetrics(activityType, distanceMeters, elevationGainMeters);
-    const elevationProfile = imported
-      ? buildElevationProfile(coordinates)
-      : (routed?.elevationProfile ?? buildElevationProfile(coordinates));
+    const estimate = estimateSportMetrics(activityType, distanceMeters, elevationGainMeters, {
+      descentMeters,
+      distance3DMeters: distanceMeters,
+    });
 
     return {
       distanceMeters,
       elevationGainMeters,
       durationSeconds: estimate.durationSeconds,
       estimate,
-      elevationProfile,
+      elevationProfile: buildElevationProfile(coordinates),
     };
-  }, [coordinates, imported, activityType, routed]);
+  }, [coordinates, activityType]);
 
   const addWaypoint = useCallback((lngLat: LngLat) => {
     setImported(null);
+    setError(null);
     setInfo(null);
-    setWaypoints((current) => [...current, lngLat]);
+    const mode = routingModeRef.current;
+    setPlan((current) => appendWaypoint(current, lngLat, mode));
   }, []);
 
   const undo = useCallback(() => {
     setImported(null);
     setError(null);
-    setWaypoints((current) => current.slice(0, -1));
+    setInfo(null);
+    setPlan(undoLastWaypoint);
   }, []);
 
   const clear = useCallback(() => {
     setImported(null);
-    setRouted(null);
+    setPlan(emptySegmentPlan());
     setError(null);
     setInfo(null);
-    setWaypoints([]);
   }, []);
 
   const changeActivityType = useCallback((next: ActivityType) => {
     setActivityType(next);
     setInfo(null);
+    const nextMode = defaultRoutingModeForSport(next);
+    routingModeRef.current = nextMode;
+    setRoutingMode(nextMode);
+    // The sport profile changes the costing, so existing legs are re-planned
+    // while keeping the mode the user chose for each one.
+    setPlan((current) =>
+      current.segments.length > 0 ? { ...current, segments: [] } : current,
+    );
   }, []);
 
-  const changeRoutingMode = useCallback((next: RoutingMode) => {
+  const changeRoutingMode = useCallback((next: SegmentRoutingMode) => {
+    routingModeRef.current = next;
     setRoutingMode(next);
     setInfo(
-      next === 'offtrail'
-        ? 'Mode Off-Trail aktif: titik disambung garis lurus.'
-        : 'Mode Ikuti Jalur aktif: rute menempel jalan dan setapak.',
+      next === 'straight'
+        ? 'Mode Off-Trail aktif: segmen berikutnya memakai garis lurus.'
+        : 'Mode Ikuti Jalur aktif: segmen berikutnya menempel jalan dan setapak.',
     );
   }, []);
 
@@ -153,8 +210,7 @@ export function useRouteBuilder(mapRef: React.RefObject<MapViewHandle | null>) {
       setInfo(null);
       try {
         const parsed = await readGpxFile(file);
-        setWaypoints([]);
-        setRouted(null);
+        setPlan(emptySegmentPlan());
         setImported({ coordinates: parsed.coordinates, name: parsed.name });
         setInfo(`GPX diimpor: ${parsed.name ?? file.name} (${parsed.coordinates.length} titik).`);
         mapRef.current?.fitCoordinates(parsed.coordinates);
@@ -215,12 +271,12 @@ export function useRouteBuilder(mapRef: React.RefObject<MapViewHandle | null>) {
         elevationGain: metrics.elevationGainMeters,
         durationSeconds: metrics.durationSeconds,
         coordinates,
-        routingMode,
+        routingMode: summarizeRoutingMode(plan.segments),
         elevationProfile: metrics.elevationProfile,
       });
       setInfo(`Rute "${title}" tersimpan di Cloud ALLMOVA.`);
     },
-    [coordinates, metrics, activityType, routingMode, user],
+    [coordinates, metrics, activityType, plan.segments, user],
   );
 
   const suggestedTitle = useMemo(() => {
@@ -230,14 +286,27 @@ export function useRouteBuilder(mapRef: React.RefObject<MapViewHandle | null>) {
     return `${profile.label} ${stamp}`;
   }, [imported, activityType]);
 
+  const provider = useMemo(() => {
+    if (imported) return 'import' as const;
+    if (plan.segments.length === 0) return null;
+    if (plan.segments.some((segment) => segment.provider === 'straight')) return 'straight' as const;
+    if (plan.segments.some((segment) => segment.provider === 'osrm')) return 'osrm' as const;
+    return 'valhalla' as const;
+  }, [imported, plan.segments]);
+
+  const mapSegments = useMemo(() => routeSegmentsForMap(plan.segments), [plan.segments]);
+
   return {
-    waypoints,
+    waypoints: plan.waypoints,
+    segments: plan.segments,
+    mapSegments,
     coordinates,
     metrics,
     activityType,
     routingMode,
-    provider: routed?.provider ?? (imported ? 'import' : null),
+    provider,
     isImported: Boolean(imported),
+    hasStraightSegments: plan.segments.some((segment) => segment.routingMode === 'straight'),
     loading,
     error,
     info,

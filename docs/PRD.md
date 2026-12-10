@@ -62,9 +62,25 @@ atlet dengan estimasi daya, serta langganan PRO.
 
 ### 3.3 Eksplorasi Rute, Ikuti Rute, & 3D Flyover
 - **Perencana rute (`Rute Saya`)**: ketuk waypoint di peta, pilih mode olahraga, dan pilih mode
-  routing **`snap`** (menempel jalan) atau **`offtrail`** (garis lurus geodesik).
+  routing **`Ikuti Jalur`** (menempel jalan) atau **`Garis Lurus (Off-Trail)`**.
+  - **Hybrid per segmen**: mode disimpan per segmen antar-waypoint. Mengganti toggle hanya
+    memengaruhi segmen **berikutnya**; segmen yang sudah digambar tidak berubah bentuk/jarak.
+    **Undo** menghapus waypoint terakhir beserta segmennya. Peta menggambar segmen `snap`
+    sebagai garis **solid** dan segmen off-trail sebagai garis **putus-putus**; Save/Export GPX
+    menggabungkan seluruh segmen tanpa menduplikasi titik sambungan (`routing_mode` =
+    `snap`/`offtrail`/`hybrid`).
+  - **Default per olahraga**: `Hike` otomatis memakai **Garis Lurus (Off-Trail)**; `Cycling`,
+    `Run`, dan `Walking` default **Ikuti Jalur**. Pengguna tetap bisa mengganti toggle kapan saja.
+  - **Smart fallback aman switchback**: pada mode `Ikuti Jalur`, jika Valhalla gagal/timeout
+    **atau** hasil snap memutar `> 4×` jarak lurus **dan** selisihnya `> 1.500 m`, segmen itu
+    otomatis menjadi garis lurus dengan toast *"Jalur peta tidak ditemukan, memakai garis lurus."*
+    Zig-zag alami (~2×–3,5×) tetap dipertahankan sebagai `snap`.
   - Routing `snap` memakai **Valhalla** (per-olahraga `costing`/`costing_options`) → fallback
     **OSRM** → fallback garis geodesik yang di-densify. Elevasi dari Open-Meteo (≤ 80 sampel).
+  - **Hike 3D & Naismith**: jarak memakai `sqrt(Δd² + Δz²)` dengan filter noise 1,5 m, dan
+    estimasi durasi memakai **Naismith's Rule** — kecepatan datar 4,5 km/j + **10 menit per
+    100 m** elevation gain (+ penalti ringan turunan curam) — bukan kecepatan jalan kota.
+    Jarak 3D, tanjakan, dan estimasi Naismith tampil di panel ringkasan dan ikut tersimpan.
 - **Pencarian tempat di perencana rute**: kotak cari menerima nama tempat/POI, alamat, **koordinat
   tempel** (`-6.8915, 107.6107`, dengan spasi atau tanda kurung), dan **link Google Maps**
   (`!3d!4d`, `/@lat,lng`, `?q`/`?ll`/`?destination`, label `/maps/place/<nama>/`). Koordinat/link

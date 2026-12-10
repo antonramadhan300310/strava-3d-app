@@ -28,13 +28,27 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   `activities`). The map stays mounted across tabs; `active` only toggles its interactivity.
 - `src/lib/flyover.ts` — turf-based route maths: `buildFlyoverPath`, `pointAt`,
   `elevationAt`, `bearingAt` (look-ahead heading), `lerpBearing` (shortest-path smoothing).
-- `src/lib/routePlannerEngine.ts` — `planRoute(waypoints, sportMode, routingMode)`.
+- `src/lib/routePlannerEngine.ts` — `planRoute(waypoints, sportMode, routingMode)` for a whole
+  multi-point plan and `planRouteSegment(from, to, sportMode, routingMode)` for one leg.
   `snap` posts per-sport `costing`/`costing_options` to Valhalla, decodes its shape at
   precision 6, then falls back to OSRM and finally to a densified straight geodesic.
-  `offtrail` skips the routers entirely. Elevation comes from Open-Meteo (≤80 samples,
-  zeroes offline); `elevationGainOf` smooths before summing so DEM steps do not inflate
-  the climb. `estimateSportMetrics` holds the speed/pace/Naismith formulas and feeds both
-  the Routes summary card and the duration saved with a route.
+  `straight`/legacy `offtrail` skips the routers entirely. `planRouteSegment` applies the
+  switchback-safe guard (`shouldFallbackToStraight`: >4× the direct distance **and** >1.5 km
+  longer) before attaching elevations, so a natural 2×–3.5× zig-zag survives while a road detour
+  becomes a straight leg. Elevation comes from Open-Meteo (≤80 samples, zeroes offline);
+  `elevationGainOf`/`elevationLossOf` smooth before summing so DEM steps do not inflate the
+  climb; `route3dDistanceMeters` sums `sqrt(Δd² + Δz²)` with a 1.5 m noise deadband.
+  `estimateSportMetrics` holds the speed/pace formulas and the Hike **Naismith** rule
+  (4.5 km/h + 10 min per 100 m ascent + a light descent penalty), feeding both the Routes
+  summary card and the duration saved with a route.
+- `src/lib/routeSegments.ts` — per-leg planner state. `SegmentPlanState` keeps `waypoints`,
+  one `segmentModes` entry per leg and the resolved `PlannedSegment[]`; `appendWaypoint` records
+  the current toggle only for the new leg, so switching between **Ikuti Jalur** (`snap`) and
+  **Garis Lurus (Off-Trail)** (`straight`) never rewrites earlier legs. `undoLastWaypoint`
+  removes one waypoint + one leg by reference. `mergeSegmentCoordinates` joins the legs and
+  de-duplicates the shared joints (~1e-6° tolerance, Valhalla's polyline rounding);
+  `summarizeRoutingMode` writes `snap`/`offtrail`/`hybrid`; `routeSegmentsForMap` feeds
+  `MapView`'s solid (`snap`) and dashed (`straight`) route layers.
 - `src/lib/routeCoordinates.ts` — `normalizeRouteCoordinates(raw)` is the single reader for a
   stored polyline: `[lat,lng]` tuples (what the `allmova-landing` admin panel writes),
   `[lng,lat]` tuples, `{ lat, lng }` / `{ latitude, longitude }` / `{ lat, lon }` objects,
@@ -358,6 +372,7 @@ npm run test:announcements  # bell data mapping + unread badge (scripts/announce
 npm run test:offline        # tile bbox/corridor, estimates, cap, PRO gate (scripts/offline-maps.test.mjs)
 npm run test:place          # coordinate/Maps-URL parsing, ID abbreviations, distance (scripts/place-search.test.mjs)
 npm run test:snap           # Valhalla deviation guard + elevation-only enrichment (scripts/valhalla-snap.test.mjs)
+npm run test:route          # hybrid per-segment routing, smart fallback, 3D distance + Naismith (scripts/route-builder.test.mjs)
 npm test                    # all of the above
 ```
 
