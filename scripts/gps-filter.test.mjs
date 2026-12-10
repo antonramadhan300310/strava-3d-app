@@ -2,8 +2,10 @@
 /**
  * Regression test for the recording pipeline in `src/lib/gpsFilter.ts`:
  *
- * - the accuracy gate drops only fixes worse than 50 m, so a jacket-pocket fix
- *   is still recorded,
+ * - the accuracy gate drops only fixes worse than 100 m, so a jacket-pocket fix
+ *   is still recorded (same limit as the native service),
+ * - a buffered fix replayed after a newer live fix is backfilled at its
+ *   chronological position instead of being rejected as stale,
  * - a coordinate spike is rejected for the sport's plausible top speed only
  *   across a short interval,
  * - a valid fix after a signal gap longer than 15 s is accepted untouched as
@@ -93,6 +95,7 @@ const transpile = async (name) => {
 await transpile('metrics');
 await transpile('gpsFilter');
 await transpile('recordingClock');
+await transpile('nativeBufferReplay');
 
 const results = [];
 async function check(name, fn) {
@@ -117,17 +120,22 @@ try {
     cleanupRecordedPolyline,
     createGpsFilter,
     createAutoPauseTracker,
+    trackGapWarning,
   } = await import(pathToFileURL(path.join(tempDir, 'gpsFilter.mjs')).href);
 
   const { createRecordingClock } = await import(
     pathToFileURL(path.join(tempDir, 'recordingClock.mjs')).href
   );
 
-  await check('accuracy gate drops only fixes worse than 50 m', () => {
-    assert.equal(GPS_ACCURACY_LIMIT_METERS, 50);
+  const { replayNativeFixBatch } = await import(
+    pathToFileURL(path.join(tempDir, 'nativeBufferReplay.mjs')).href
+  );
+
+  await check('accuracy gate drops only fixes worse than 100 m', () => {
+    assert.equal(GPS_ACCURACY_LIMIT_METERS, 100);
 
     const filter = createGpsFilter('cycling');
-    const cell = filter.push(fixAt({ accuracy: 60, time: T0 }));
+    const cell = filter.push(fixAt({ accuracy: 110, time: T0 }));
     assert.equal(cell.accepted, false);
     assert.equal(cell.reason, 'accuracy');
 
@@ -385,22 +393,23 @@ try {
     assert.ok(filter.points.length >= 2, 'the moving fixes are recorded again');
   });
 
-  await check('the accuracy gate accepts every fix up to 50 m', () => {
+  await check('the accuracy gate accepts every fix up to 100 m', () => {
     const filter = createGpsFilter('cycling');
     // There is no stricter initial lock: a 35 m fix anchors the track.
     assert.equal(filter.push(fixAt({ time: T0, accuracy: 35 })).accepted, true);
     assert.equal(filter.push(fixAt({ north: 10, accuracy: 6, time: T0 + 1000 })).accepted, true);
 
-    // Riding at 36 km/h with the phone inside a jacket pocket.
-    const pocket = filter.push(fixAt({ north: 20, accuracy: 38, time: T0 + 2000 }));
+    // Riding at 36 km/h with the phone inside a jacket pocket: 50–85 m fixes
+    // are exactly the ones that used to leave a hole in the track.
+    const pocket = filter.push(fixAt({ north: 20, accuracy: 68, time: T0 + 2000 }));
     assert.equal(pocket.accepted, true);
     assert.equal(pocket.reason, null);
 
-    const edge = filter.push(fixAt({ north: 30, accuracy: 50, time: T0 + 3000 }));
+    const edge = filter.push(fixAt({ north: 30, accuracy: 100, time: T0 + 3000 }));
     assert.equal(edge.accepted, true);
 
     // A cell-tower position is still refused.
-    const cell = filter.push(fixAt({ north: 40, accuracy: 51, time: T0 + 4000 }));
+    const cell = filter.push(fixAt({ north: 40, accuracy: 101, time: T0 + 4000 }));
     assert.equal(cell.accepted, false);
     assert.equal(cell.reason, 'accuracy');
   });
@@ -584,6 +593,135 @@ try {
       cleanedLength > 195 && cleanedLength < 215,
       `cleaned length ${cleanedLength.toFixed(1)} m should stay near the two 100 m legs`,
     );
+  });
+
+  await check('a live fix never makes the buffered screen-off fixes stale', () => {
+    const filter = createGpsFilter('cycling');
+
+    // Screen locked in a pocket: the native service recorded the whole ride,
+    // but the first fix that reaches JS after waking is a brand-new live one.
+    const bufferFixes = [];
+    for (let i = 0; i < 240; i += 1) {
+      bufferFixes.push(
+        fixAt({
+          north: i * 3,
+          east: Math.sin(i / 4) * 4,
+          // The pocket accuracy range this bug was about.
+          accuracy: i % 7 === 0 ? 85 : i % 3 === 0 ? 72 : 60,
+          time: T0 + i * 1000,
+        }),
+      );
+    }
+
+    const live = fixAt({ north: 240 * 3, accuracy: 12, time: T0 + 240 * 1000 });
+    assert.equal(filter.push(live).accepted, true);
+
+    let acceptedCount = 0;
+    for (const fix of bufferFixes) {
+      const result = filter.push(fix, { backfill: true });
+      assert.equal(result.reason, null, `buffer fix at ${fix.time} was rejected as ${result.reason}`);
+      if (result.accepted) acceptedCount += 1;
+    }
+
+    assert.equal(acceptedCount, bufferFixes.length, 'every buffered fix must be recorded');
+    assert.equal(filter.points.length, bufferFixes.length + 1);
+
+    // Sorted by time, with the live fix last and no hole in between.
+    for (let i = 1; i < filter.points.length; i += 1) {
+      assert.ok(filter.points[i].time > filter.points[i - 1].time, 'points must stay sorted');
+    }
+    assert.equal(filter.points[0].time, T0);
+    assert.equal(filter.points[filter.points.length - 1].time, live.time);
+
+    // The replay is a continuous line, not a straight jump to the finish.
+    let maxStep = 0;
+    for (let i = 1; i < filter.points.length; i += 1) {
+      maxStep = Math.max(
+        maxStep,
+        turfDistance(
+          [filter.points[i - 1].lng, filter.points[i - 1].lat],
+          [filter.points[i].lng, filter.points[i].lat],
+          { units: 'meters' },
+        ),
+      );
+    }
+    assert.ok(maxStep < 30, `largest step ${maxStep.toFixed(1)} m must stay on the ride`);
+
+    // A fix already recorded live is not duplicated by the replay.
+    const duplicate = filter.push(bufferFixes[10], { backfill: true });
+    assert.equal(duplicate.accepted, false);
+    assert.equal(duplicate.reason, 'stale');
+    assert.equal(filter.points.length, bufferFixes.length + 1);
+  });
+
+  await check('a non-backfill push still rejects an older fix as stale', () => {
+    const filter = createGpsFilter('cycling');
+    filter.push(fixAt({ time: T0 + 1000 }));
+    const older = filter.push(fixAt({ north: 5, time: T0 }));
+    assert.equal(older.accepted, false);
+    assert.equal(older.reason, 'stale');
+  });
+
+  await check('the buffer cursor does not skip a batch that failed to process', () => {
+    const fixes = [{ index: 41 }, { index: 42 }, { index: 43 }];
+    const seen = [];
+
+    const outcome = replayNativeFixBatch(
+      fixes,
+      (fix) => {
+        if (fix.index === 43) throw new Error('filter blew up');
+        seen.push(fix.index);
+      },
+      41,
+      44,
+    );
+
+    assert.deepEqual(seen, [41, 42]);
+    assert.equal(outcome.processed, 2);
+    assert.equal(outcome.nextIndex, 43, 'the cursor stops at the failed fix');
+    assert.ok(outcome.error instanceof Error);
+
+    // The next drain retries from the failed fix and only then advances.
+    const retry = replayNativeFixBatch(
+      fixes.filter((fix) => fix.index >= outcome.nextIndex),
+      (fix) => seen.push(fix.index),
+      outcome.nextIndex,
+      44,
+    );
+    assert.deepEqual(seen, [41, 42, 43]);
+    assert.equal(retry.error, null);
+    assert.equal(retry.nextIndex, 44);
+
+    // A batch that is fully handled advances to the server cursor.
+    const clean = replayNativeFixBatch([{ index: 44 }], () => {}, 44, 45);
+    assert.equal(clean.nextIndex, 45);
+    assert.equal(clean.processed, 1);
+  });
+
+  await check('a recording with a hole in the track raises a warning', () => {
+    // Short sessions are not judged.
+    assert.equal(trackGapWarning([], 60), null);
+
+    // Multi-minute recording with almost no points.
+    const few = [pointAt({ time: T0 }), pointAt({ north: 10, time: T0 + 1000 })];
+    const fewWarning = trackGapWarning(few, 300);
+    assert.ok(fewWarning && /titik GPS/i.test(fewWarning), 'few points must warn');
+
+    // A single 3 km jump between consecutive points.
+    const gappy = [
+      pointAt({ time: T0 }),
+      pointAt({ north: 100, time: T0 + 1000 }),
+      pointAt({ north: 200, time: T0 + 2000 }),
+      pointAt({ north: 3200, time: T0 + 3000 }),
+    ];
+    const gapWarning = trackGapWarning(gappy, 300);
+    assert.ok(gapWarning && /celah GPS/i.test(gapWarning), 'a 3 km jump must warn');
+
+    // A normal 10-minute ride with points every 100 m stays quiet.
+    const normal = Array.from({ length: 40 }, (_, index) =>
+      pointAt({ north: index * 100, time: T0 + index * 1000 }),
+    );
+    assert.equal(trackGapWarning(normal, 600), null);
   });
 } finally {
   await rm(tempDir, { recursive: true, force: true });

@@ -4,10 +4,12 @@ import type { ActivityType } from './valhalla';
 
 /**
  * A fix with a worse horizontal uncertainty is a cell/Wi-Fi position, not a
- * satellite one. Everything up to this limit is usable, including the 30–45 m
- * fixes a phone reports from inside a jacket pocket.
+ * satellite one. The limit matches the native service's 100 m gate, so the
+ * 50–85 m fixes a phone reports from inside a jacket pocket or a bag are
+ * recorded instead of leaving a hole in the track. Extreme speed spikes are
+ * still refused by the spike gate below.
  */
-export const GPS_ACCURACY_LIMIT_METERS = 50;
+export const GPS_ACCURACY_LIMIT_METERS = 100;
 
 /**
  * Instantaneous speed that only a coordinate spike can reach. Real movement is
@@ -115,7 +117,17 @@ export type GpsFilter = {
   setActivityType: (type: ActivityType) => void;
   /** Resets the filter, optionally seeding it with an already recorded track. */
   reset: (points?: AcceptedPoint[]) => void;
-  push: (fix: GpsFix) => GpsFilterResult;
+  /**
+   * Feeds one fix. `backfill` marks a historical fix (a native-buffer replay or
+   * a background-plugin backlog): it is inserted at its chronological position
+   * instead of being rejected as `stale` because a newer live fix already
+   * arrived.
+   */
+  push: (fix: GpsFix, options?: GpsPushOptions) => GpsFilterResult;
+};
+
+export type GpsPushOptions = {
+  backfill?: boolean;
 };
 
 export function spikeSpeedLimitKmh(activityType: ActivityType): number {
@@ -306,7 +318,10 @@ export function createGpsFilter(activityType: ActivityType = 'cycling'): GpsFilt
   let elevationWindow: number[] = [];
 
   /** Reported Doppler speed, or the net displacement when it is missing/zero. */
-  const displacementSpeedKmh = (from: GpsFix, fix: GpsFix): number | null => {
+  const displacementSpeedKmh = (
+    from: Pick<GpsFix, 'lng' | 'lat' | 'time'>,
+    fix: Pick<GpsFix, 'lng' | 'lat' | 'time'>,
+  ): number | null => {
     const seconds = (fix.time - from.time) / 1000;
     if (!(seconds > 0)) return null;
     return (metersBetween(from, fix) / seconds) * 3.6;
@@ -351,7 +366,8 @@ export function createGpsFilter(activityType: ActivityType = 'cycling'): GpsFilt
     }
   };
 
-  const push = (fix: GpsFix): GpsFilterResult => {
+  const push = (fix: GpsFix, options?: GpsPushOptions): GpsFilterResult => {
+    const backfill = options?.backfill === true;
     /** Latest measured speed of this fix, shared with the rejection results. */
     let measuredKmh: number | null = null;
 
@@ -364,12 +380,39 @@ export function createGpsFilter(activityType: ActivityType = 'cycling'): GpsFilt
     });
 
     // Pocket-friendly accuracy gate: only a real cell/Wi-Fi position (worse
-    // than 50 m) is refused. A 30–45 m fix from inside a jacket is recorded.
+    // than the shared 100 m limit) is refused. A 50–85 m fix from inside a
+    // jacket is recorded.
     if (!Number.isFinite(fix.accuracy) || fix.accuracy > GPS_ACCURACY_LIMIT_METERS) {
       return reject('accuracy');
     }
     if (lastAcceptedRaw && fix.time <= lastAcceptedRaw.time) {
-      return reject('stale');
+      if (!backfill) return reject('stale');
+      // A live fix can reach the filter before the native buffer that holds the
+      // fixes leading up to it. Insert the historical fix at its chronological
+      // position instead of dropping it, otherwise the whole screen-off stretch
+      // collapses into one straight line from the last live point to this one.
+      if (accepted.some((point) => point.time === fix.time)) return reject('stale');
+
+      let index = accepted.length;
+      while (index > 0 && accepted[index - 1].time > fix.time) index -= 1;
+      const before = index > 0 ? accepted[index - 1] : null;
+
+      const point: AcceptedPoint = {
+        lng: fix.lng,
+        lat: fix.lat,
+        ele:
+          fix.altitude !== null && Number.isFinite(fix.altitude)
+            ? Math.round(fix.altitude * 10) / 10
+            : null,
+        time: fix.time,
+        accuracy: fix.accuracy,
+        speed: fix.speed,
+      };
+      accepted.splice(index, 0, point);
+      // The historical point never moves the newest reference or the smoothed
+      // live speed, but its own displacement still feeds auto-pause.
+      if (before) measuredKmh = displacementSpeedKmh(before, fix);
+      return { accepted: true, reason: null, point, speedKmh, instantSpeedKmh: measuredKmh };
     }
 
     // A long gap means the signal was lost, not that the athlete teleported.
@@ -567,4 +610,42 @@ export function cleanupRecordedPolyline(points: AcceptedPoint[]): AcceptedPoint[
   const simplified = simplifyTrack(collapsed);
   if (simplified.length < 2) return points.map((point) => ({ ...point }));
   return simplified;
+}
+
+/** Only a recording longer than this can be judged as "holes in the track". */
+export const TRACK_GAP_WARNING_MIN_DURATION_SECONDS = 120;
+/** This many points or fewer for a multi-minute recording means the GPS died. */
+const TRACK_GAP_WARNING_MAX_POINTS = 3;
+/** A single jump this long can only be a lost signal, never real movement. */
+export const TRACK_GAP_WARNING_MAX_GAP_METERS = 1500;
+
+/**
+ * Short, user-facing warning for a track that clearly lost its GPS signal: a
+ * multi-minute recording with almost no points, or a single jump of more than
+ * 1.5 km between consecutive points (which renders as a straight line).
+ * Returns null for a normal recording.
+ */
+export function trackGapWarning(
+  points: Array<{ lng: number; lat: number }>,
+  durationSeconds: number,
+): string | null {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= TRACK_GAP_WARNING_MIN_DURATION_SECONDS) {
+    return null;
+  }
+
+  if (points.length <= TRACK_GAP_WARNING_MAX_POINTS) {
+    return `Hanya ${points.length} titik GPS terekam. Sinyal kemungkinan terputus saat layar mati, sehingga rute tampak lurus.`;
+  }
+
+  let worst = 0;
+  for (let index = 1; index < points.length; index += 1) {
+    worst = Math.max(worst, metersBetween(points[index - 1], points[index]));
+  }
+
+  if (worst > TRACK_GAP_WARNING_MAX_GAP_METERS) {
+    const km = (worst / 1000).toFixed(1).replace('.', ',');
+    return `Ada celah GPS sekitar ${km} km antar titik. Sinyal sempat terputus total, jadi rute bisa tampak lurus di bagian itu.`;
+  }
+
+  return null;
 }

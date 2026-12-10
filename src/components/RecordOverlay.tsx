@@ -429,6 +429,15 @@ export default function RecordOverlay({
               />
             </dl>
 
+            {recorder.finishResult.trackWarning && (
+              <p
+                className="mb-3 rounded-xl border border-amber-500/50 bg-amber-400/15 px-3 py-2 text-[11px] font-semibold leading-snug text-amber-200"
+                role="alert"
+              >
+                {recorder.finishResult.trackWarning}
+              </p>
+            )}
+
             <label htmlFor="activity-title" className="mb-1 block text-xs text-slate-400">
               Judul aktivitas
             </label>
