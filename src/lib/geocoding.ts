@@ -4,6 +4,7 @@ import {
   haversineMeters,
   isValidLatLng,
   normalizeIndonesianQuery,
+  type CoordinateMatch,
 } from './placeSearch';
 
 export type PlaceSuggestion = {
@@ -24,6 +25,9 @@ export type BiasCenter = { lat: number; lng: number };
 
 const PHOTON_URL = 'https://photon.komoot.io/api/';
 const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search';
+/** Server-side resolver for `maps.app.goo.gl` / `goo.gl/maps` short links. */
+export const SHORT_MAP_LINK_ENDPOINT = 'https://allmova.vercel.app/api/resolve-map-link';
+export const SHORT_MAP_LINK_FALLBACK_LABEL = 'Lokasi Google Maps';
 const RESULT_LIMIT = 5;
 const FETCH_LIMIT = 8;
 const REQUEST_TIMEOUT_MS = 6000;
@@ -320,4 +324,115 @@ export async function searchPlaces(
   }
 
   throw new Error(OFFLINE_MESSAGE);
+}
+
+export type ShortMapLinkFailure = 'aborted' | 'unavailable';
+
+export type ShortMapLinkResult =
+  | { ok: true; place: CoordinateMatch }
+  | { ok: false; reason: ShortMapLinkFailure };
+
+function readFiniteNumber(value: unknown): number | null {
+  const numeric =
+    typeof value === 'number' ? value : typeof value === 'string' ? Number(value.trim()) : NaN;
+  return Number.isFinite(numeric) ? numeric : null;
+}
+
+function readLatLngPair(value: unknown): { lat: number; lng: number } | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const source = value as Record<string, unknown>;
+  const lat = readFiniteNumber(source.lat ?? source.latitude);
+  const lng = readFiniteNumber(source.lng ?? source.lon ?? source.longitude);
+  if (lat === null || lng === null) return null;
+  return isValidLatLng(lat, lng) ? { lat, lng } : null;
+}
+
+function readLabel(source: Record<string, unknown>): string | null {
+  for (const key of ['label', 'name', 'title', 'place', 'query']) {
+    const value = source[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return null;
+}
+
+function collectCandidateObjects(
+  value: unknown,
+  depth: number,
+  out: Record<string, unknown>[],
+): void {
+  if (depth < 0 || !value || typeof value !== 'object' || Array.isArray(value)) return;
+  const source = value as Record<string, unknown>;
+  out.push(source);
+  for (const key of ['location', 'coordinates', 'result', 'data', 'point']) {
+    collectCandidateObjects(source[key], depth - 1, out);
+  }
+}
+
+/**
+ * Reads the resolver payload without trusting one exact shape: coordinates may
+ * sit at the top level or nest inside `location`/`coordinates`/`result`/`data`.
+ * Returns `null` when no valid pair can be found.
+ */
+export function parseShortMapLinkResponse(
+  data: unknown,
+): { lat: number; lng: number; label: string } | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const root = data as Record<string, unknown>;
+
+  const candidates: Record<string, unknown>[] = [];
+  collectCandidateObjects(root, 2, candidates);
+
+  for (const candidate of candidates) {
+    const pair = readLatLngPair(candidate);
+    if (!pair) continue;
+    // The label may live beside the coordinates or on an ancestor object.
+    const label =
+      readLabel(candidate) ??
+      candidates.map(readLabel).find((value): value is string => Boolean(value)) ??
+      SHORT_MAP_LINK_FALLBACK_LABEL;
+    return { ...pair, label };
+  }
+
+  return null;
+}
+
+/**
+ * Resolves a Google Maps short link through the server endpoint, which follows
+ * the redirect and extracts the coordinates (a WebView cannot do that itself).
+ *
+ * Never throws: offline, a timeout, a non-2xx answer or an unparseable body all
+ * resolve to `{ ok: false, reason: 'unavailable' }`, and a caller abort is
+ * reported as `reason: 'aborted'` so the UI can stay quiet.
+ */
+export async function resolveShortMapLink(
+  rawUrl: string,
+  signal?: AbortSignal,
+): Promise<ShortMapLinkResult> {
+  const target = rawUrl.trim();
+  if (!target) return { ok: false, reason: 'unavailable' };
+
+  let data: unknown;
+  try {
+    data = await requestJson<unknown>(
+      `${SHORT_MAP_LINK_ENDPOINT}?url=${encodeURIComponent(target)}`,
+      signal,
+    );
+  } catch (cause) {
+    if (isAbortError(cause) && signal?.aborted) return { ok: false, reason: 'aborted' };
+    return { ok: false, reason: 'unavailable' };
+  }
+
+  const parsed = parseShortMapLinkResponse(data);
+  if (!parsed) return { ok: false, reason: 'unavailable' };
+
+  return {
+    ok: true,
+    place: {
+      lat: parsed.lat,
+      lng: parsed.lng,
+      coords: [parsed.lng, parsed.lat],
+      label: parsed.label,
+      source: 'google-maps',
+    },
+  };
 }

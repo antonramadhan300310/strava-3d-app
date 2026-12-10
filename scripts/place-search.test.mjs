@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Regression test for the route place-search helpers (`src/lib/placeSearch.ts`).
+ * Regression test for the route place-search helpers (`src/lib/placeSearch.ts`)
+ * and the short-link resolver (`src/lib/geocoding.ts`).
  *
  * Covers the instant, network-free paths:
  * - raw coordinate parsing (comma/space/parentheses) with range rejection,
@@ -10,7 +11,13 @@
  * - Indonesian address abbreviation expansion,
  * - distance maths + Indonesian distance labels used next to each result.
  *
- * Only the real source module is exercised; nothing is mocked.
+ * And the server resolver for `maps.app.goo.gl` / `goo.gl/maps` links:
+ * - a successful payload becomes a ready waypoint (label from the server or the
+ *   `Lokasi Google Maps` fallback), whatever nesting the payload uses,
+ * - HTTP/network/parse failures resolve to a safe `unavailable` status,
+ * - a caller abort is reported as `aborted` and never throws.
+ *
+ * The real source modules run; only the HTTP boundary (`fetch`) is faked.
  *
  * Usage: node scripts/place-search.test.mjs
  */
@@ -26,11 +33,37 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
 
 const tempDir = await mkdtemp(path.join(tmpdir(), 'allmova-place-search-test-'));
-const source = await readFile(path.join(root, 'src/lib/placeSearch.ts'), 'utf8');
-const { outputText } = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-});
-await writeFile(path.join(tempDir, 'placeSearch.mjs'), outputText);
+
+/** Transpiles `src/lib/<name>.ts` into the temp dir, rewriting local imports. */
+const transpile = async (name) => {
+  const source = await readFile(path.join(root, `src/lib/${name}.ts`), 'utf8');
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  });
+  await writeFile(
+    path.join(tempDir, `${name}.mjs`),
+    outputText.replace(/from '\.\/([a-zA-Z]+)'/g, "from './$1.mjs'"),
+  );
+};
+
+await transpile('placeSearch');
+await transpile('geocoding');
+
+const abortError = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
+
+/** Runs `fn` with `fetch` faked; restores the real one afterwards. */
+async function withFetch(handler, fn) {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    if (init.signal?.aborted) throw abortError();
+    return handler(url, init);
+  };
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+}
 
 const results = [];
 async function check(name, fn) {
@@ -55,6 +88,13 @@ try {
     formatDistanceMeters,
     SHORT_MAPS_LINK_MESSAGE,
   } = await import(pathToFileURL(path.join(tempDir, 'placeSearch.mjs')).href);
+
+  const {
+    resolveShortMapLink,
+    parseShortMapLinkResponse,
+    SHORT_MAP_LINK_ENDPOINT,
+    SHORT_MAP_LINK_FALLBACK_LABEL,
+  } = await import(pathToFileURL(path.join(tempDir, 'geocoding.mjs')).href);
 
   await check('raw coordinates accept comma, space and parentheses', () => {
     assert.deepEqual(parseCoordinates('-6.8915, 107.6107'), { lat: -6.8915, lng: 107.6107 });
@@ -198,6 +238,120 @@ try {
     assert.equal(formatDistanceMeters(2400), '2,4 km');
     assert.equal(formatDistanceMeters(12400), '12 km');
     assert.equal(formatDistanceMeters(Number.NaN), '');
+  });
+
+  const shortLink = 'https://maps.app.goo.gl/abc123';
+  const jsonResponse = (data, ok = true, status = 200) => ({
+    ok,
+    status,
+    json: async () => data,
+  });
+
+  await check('short link resolves through the endpoint into a waypoint', async () => {
+    const calls = [];
+    const result = await withFetch(
+      (url) => {
+        calls.push(url);
+        return jsonResponse({ lat: -6.8915, lng: 107.6107, label: 'RSU Kasih Bunda' });
+      },
+      () => resolveShortMapLink(shortLink),
+    );
+
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].startsWith(`${SHORT_MAP_LINK_ENDPOINT}?url=`));
+    assert.ok(calls[0].endsWith(encodeURIComponent(shortLink)));
+
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.place.coords, [107.6107, -6.8915]);
+    assert.equal(result.place.source, 'google-maps');
+    assert.equal(result.place.label, 'RSU Kasih Bunda');
+  });
+
+  await check('a payload without a label falls back to Lokasi Google Maps', async () => {
+    const result = await withFetch(
+      () => jsonResponse({ latitude: '-6.2', longitude: '106.816666' }),
+      () => resolveShortMapLink(shortLink),
+    );
+
+    assert.equal(result.ok, true);
+    assert.equal(result.place.label, SHORT_MAP_LINK_FALLBACK_LABEL);
+    assert.equal(result.place.lat, -6.2);
+    assert.equal(result.place.lng, 106.816666);
+  });
+
+  await check('nested resolver payloads are read too', () => {
+    const nested = parseShortMapLinkResponse({
+      result: { location: { lat: -6.8915, lng: 107.6107 }, name: 'Gedung Sate' },
+    });
+    assert.deepEqual(nested, { lat: -6.8915, lng: 107.6107, label: 'Gedung Sate' });
+
+    assert.equal(parseShortMapLinkResponse({ lat: 120, lng: 107 }), null);
+    assert.equal(parseShortMapLinkResponse({ lat: -6.89 }), null);
+    assert.equal(parseShortMapLinkResponse('<html>404</html>'), null);
+    assert.equal(parseShortMapLinkResponse(null), null);
+  });
+
+  await check('HTTP errors resolve to unavailable instead of throwing', async () => {
+    const result = await withFetch(
+      () => jsonResponse({ error: 'not found' }, false, 404),
+      () => resolveShortMapLink(shortLink),
+    );
+    assert.deepEqual(result, { ok: false, reason: 'unavailable' });
+  });
+
+  await check('network failures and unparseable bodies resolve to unavailable', async () => {
+    const offline = await withFetch(
+      () => {
+        throw new TypeError('Failed to fetch');
+      },
+      () => resolveShortMapLink(shortLink),
+    );
+    assert.deepEqual(offline, { ok: false, reason: 'unavailable' });
+
+    const garbage = await withFetch(
+      () => ({
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw new SyntaxError('Unexpected token <');
+        },
+      }),
+      () => resolveShortMapLink(shortLink),
+    );
+    assert.deepEqual(garbage, { ok: false, reason: 'unavailable' });
+  });
+
+  await check('a caller abort is reported as aborted, never thrown', async () => {
+    const controller = new AbortController();
+    const pending = withFetch(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(abortError()), { once: true });
+        }),
+      () => resolveShortMapLink(shortLink, controller.signal),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    controller.abort();
+
+    assert.deepEqual(await pending, { ok: false, reason: 'aborted' });
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const result = await withFetch(
+      () => jsonResponse({ lat: -6.8915, lng: 107.6107 }),
+      () => resolveShortMapLink(shortLink, preAborted.signal),
+    );
+    assert.deepEqual(result, { ok: false, reason: 'aborted' });
+  });
+
+  await check('an empty short link is rejected without a request', async () => {
+    const result = await withFetch(
+      () => {
+        throw new Error('fetch should not be called');
+      },
+      () => resolveShortMapLink('   '),
+    );
+    assert.deepEqual(result, { ok: false, reason: 'unavailable' });
   });
 } finally {
   await rm(tempDir, { recursive: true, force: true });
