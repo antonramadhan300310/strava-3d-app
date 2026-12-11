@@ -888,8 +888,11 @@ function drawSportIcon(
   stickerShadow(ctx);
 
   if (activityType === 'cycling') {
+    // Two wheels and the diamond frame, with the handlebar and saddle bars.
     ctx.beginPath();
     ctx.arc(14, 46, 11, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
     ctx.arc(50, 46, 11, 0, Math.PI * 2);
     ctx.stroke();
     ctx.beginPath();
@@ -900,21 +903,80 @@ function drawSportIcon(
     ctx.moveTo(28, 24);
     ctx.lineTo(38, 46);
     ctx.lineTo(50, 46);
+    ctx.moveTo(24, 21);
+    ctx.lineTo(32, 24);
+    ctx.moveTo(38, 24);
+    ctx.lineTo(44, 20);
+    ctx.stroke();
+  } else if (activityType === 'run') {
+    // Forward-leaning runner: head, torso, bent arms and a wide stride.
+    ctx.beginPath();
+    ctx.arc(42, 12, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.beginPath();
+    // Torso
+    ctx.moveTo(37, 22);
+    ctx.lineTo(27, 39);
+    // Front arm
+    ctx.moveTo(37, 22);
+    ctx.lineTo(47, 28);
+    ctx.lineTo(53, 21);
+    // Back arm
+    ctx.moveTo(37, 22);
+    ctx.lineTo(27, 29);
+    ctx.lineTo(20, 36);
+    // Front leg
+    ctx.moveTo(27, 39);
+    ctx.lineTo(39, 44);
+    ctx.lineTo(48, 58);
+    // Back leg
+    ctx.moveTo(27, 39);
+    ctx.lineTo(16, 48);
+    ctx.lineTo(8, 60);
+    ctx.stroke();
+  } else if (activityType === 'walking') {
+    // Upright walker: straight torso, swinging arms and a calm step.
+    ctx.beginPath();
+    ctx.arc(32, 11, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.beginPath();
+    // Torso
+    ctx.moveTo(32, 20);
+    ctx.lineTo(32, 40);
+    // Front arm
+    ctx.moveTo(32, 24);
+    ctx.lineTo(42, 33);
+    ctx.lineTo(45, 43);
+    // Back arm
+    ctx.moveTo(32, 24);
+    ctx.lineTo(22, 33);
+    ctx.lineTo(19, 43);
+    // Front leg
+    ctx.moveTo(32, 40);
+    ctx.lineTo(39, 50);
+    ctx.lineTo(40, 60);
+    // Back leg
+    ctx.moveTo(32, 40);
+    ctx.lineTo(25, 50);
+    ctx.lineTo(23, 60);
     ctx.stroke();
   } else {
-    // Walking/running figure: head, torso and a two-leg stride.
+    // Hike: the same mountain silhouette as the Route tab's Hike icon.
     ctx.beginPath();
-    ctx.arc(34, 13, 7, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.moveTo(6, 56);
+    ctx.lineTo(22, 20);
+    ctx.lineTo(32, 37);
+    ctx.lineTo(40, 24);
+    ctx.lineTo(58, 56);
+    ctx.closePath();
+    ctx.stroke();
+    // Snow cap on the main peak.
     ctx.beginPath();
-    ctx.moveTo(32, 22);
-    ctx.lineTo(28, 38);
-    ctx.lineTo(14, 54);
-    ctx.moveTo(28, 38);
-    ctx.lineTo(44, 46);
-    ctx.lineTo(50, 60);
-    ctx.moveTo(32, 28);
-    ctx.lineTo(48, 32);
+    ctx.moveTo(17, 29);
+    ctx.lineTo(22, 20);
+    ctx.lineTo(27, 29);
     ctx.stroke();
   }
 

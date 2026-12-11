@@ -23,6 +23,7 @@ import type { ActivityRecorderState } from '@/hooks/useActivityRecorder';
 import { useGuideProgress, type GuideProgressState } from '@/hooks/useGuideProgress';
 import type { ActivityRecord } from '@/lib/activity';
 import { formatGuideDistance, type GuideRoute } from '@/lib/guideRoute';
+import { formatDuration } from '@/lib/metrics';
 import { isRouteVoiceMuted, setRouteVoiceMuted } from '@/lib/routeVoice';
 import { RPE_SCALE, rpeLabel } from '@/lib/powerAndEffort';
 import type { ActivityType } from '@/lib/valhalla';
@@ -422,12 +423,20 @@ export default function RecordOverlay({
 
             <dl className="mb-3 grid grid-cols-3 gap-2 rounded-xl bg-[#1E2E16]/70 px-3 py-2 text-center">
               <SummaryItem label="Jarak" value={`${(recorder.finishResult.distanceMeters / 1000).toFixed(2)} km`} />
-              <SummaryItem label="Durasi" value={recorder.formatted.duration} />
+              <SummaryItem label="Durasi" value={formatDuration(recorder.finishResult.durationSeconds)} />
               <SummaryItem
                 label={recorder.finishResult.usedGpsAltitude ? 'Elevasi GPS' : 'Elevasi'}
                 value={`${recorder.finishResult.elevationGainMeters} m`}
               />
             </dl>
+
+            {recorder.finishResult.movingSeconds > 0 &&
+              recorder.finishResult.movingSeconds <
+                recorder.finishResult.durationSeconds - 2 && (
+                <p className="mb-3 text-[11px] text-slate-400">
+                  Waktu gerak: {formatDuration(recorder.finishResult.movingSeconds)}
+                </p>
+              )}
 
             {recorder.finishResult.trackWarning && (
               <p

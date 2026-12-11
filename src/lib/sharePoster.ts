@@ -19,6 +19,8 @@ const POSTER_MAX_ZOOM = 16;
 const STYLE_TIMEOUT_MS = 5000;
 /** Tiles may still stream in after `fitBounds`; `idle` is the safe capture point. */
 const IDLE_TIMEOUT_MS = 2500;
+/** The route source is inline GeoJSON, but a style swap can still delay it. */
+const ROUTE_SOURCE_TIMEOUT_MS = 2000;
 /** Routes shorter than this would zoom into a single building, so pad the bounds. */
 const MIN_BOUNDS_SPAN_METERS = 250;
 const METERS_PER_DEGREE_LAT = 111_320;
@@ -122,6 +124,7 @@ export async function captureSharePosterMap({
       hillshade: HILLSHADE_LAYER_ID,
     });
     installRouteLayers(map, points);
+    raiseRouteLayers(map);
     frameRoute(map, points, bounds, bearing, viewport, size);
   };
   map.on('style.load', onStyleLoad);
@@ -138,7 +141,14 @@ export async function captureSharePosterMap({
     map.resize();
     frameRoute(map, points, bounds, bearing, viewport, size);
     map.triggerRepaint();
+    // Wait for the map to settle *and* for the inline route source to be
+    // parsed. A short route can reach `idle` before its line is uploaded to the
+    // GPU, which is what produced a poster with buildings but no green line.
     await waitFor(map, 'idle', IDLE_TIMEOUT_MS);
+    await waitForRouteSource(map, ROUTE_SOURCE_TIMEOUT_MS);
+    raiseRouteLayers(map);
+    map.triggerRepaint();
+    await waitForAnimationFrames(2);
 
     const frame = copyCanvas(map);
     if (!frame) return null;
@@ -191,6 +201,21 @@ function installRouteLayers(map: maplibregl.Map, points: LngLatEle[]) {
         'line-width': ['interpolate', ['linear'], ['zoom'], 10, 7, 14, 11, 18, 15],
       },
     });
+  }
+}
+
+/**
+ * Route layers must sit above every basemap layer, including the 3D building
+ * `fill-extrusion` layers and labels a style may add after our own layers.
+ * `moveLayer` without a `beforeId` appends to the top; casing first, then core.
+ */
+function raiseRouteLayers(map: maplibregl.Map) {
+  for (const id of [CASING_LAYER_ID, CORE_LAYER_ID]) {
+    try {
+      if (map.getLayer(id)) map.moveLayer(id);
+    } catch {
+      // A style swap in flight can remove the layer between the check and move.
+    }
   }
 }
 
@@ -382,5 +407,48 @@ function waitFor(map: maplibregl.Map, event: 'load' | 'idle', timeoutMs: number)
     };
     const timer = window.setTimeout(finish, timeoutMs);
     map.once(event, finish);
+  });
+}
+
+/**
+ * Resolves once the route GeoJSON has been parsed and uploaded, or after the
+ * timeout. Waiting on `sourcedata` rather than `idle` alone covers the case
+ * where the map settles before the inline source is ready.
+ */
+function waitForRouteSource(map: maplibregl.Map, timeoutMs: number): Promise<void> {
+  if (map.getSource(ROUTE_SOURCE_ID) && map.isSourceLoaded(ROUTE_SOURCE_ID)) {
+    return Promise.resolve();
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      map.off('sourcedata', onSourceData);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const onSourceData = () => {
+      if (map.getSource(ROUTE_SOURCE_ID) && map.isSourceLoaded(ROUTE_SOURCE_ID)) finish();
+    };
+    const timer = window.setTimeout(finish, timeoutMs);
+    map.on('sourcedata', onSourceData);
+  });
+}
+
+/** Lets the compositor paint the repainted frame before reading the buffer. */
+function waitForAnimationFrames(count: number): Promise<void> {
+  if (typeof requestAnimationFrame === 'undefined') {
+    return new Promise((resolve) => window.setTimeout(resolve, 16 * count));
+  }
+  return new Promise((resolve) => {
+    let remaining = count;
+    const step = () => {
+      remaining -= 1;
+      if (remaining <= 0) resolve();
+      else requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
   });
 }
