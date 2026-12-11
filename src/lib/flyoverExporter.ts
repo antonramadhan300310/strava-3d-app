@@ -10,6 +10,13 @@ import {
   formatSpeed,
   paceSecondsPerKm,
 } from './metrics';
+import {
+  buildFlyoverTrackStats,
+  flyoverStatsAtProgress,
+  type FlyoverStatsSnapshot,
+  type FlyoverTrackStats,
+} from './flyoverStats';
+import type { LngLatEle } from './polyline';
 
 export type FlyoverExportFps = 30 | 60;
 
@@ -154,6 +161,13 @@ export type ExportFlyoverVideoOptions = {
   /** Auto duration from `calculateFlyoverDuration`; drives frames and bitrate. */
   durationSeconds: number;
   hud: FlyoverExportHud;
+  /**
+   * Activity track with timestamps, used for the live-updating stats. Without
+   * it the HUD keeps the static totals.
+   */
+  track?: LngLatEle[];
+  /** Activity duration, used when the track carries no per-point timestamps. */
+  trackDurationSeconds?: number;
   /** Draws the ALLMOVA mark on every frame. On by default for every tier. */
   watermark?: boolean;
   /** Drives the map to `progress` and returns the rendered frame. */
@@ -257,6 +271,8 @@ export async function exportFlyoverVideo({
   fps,
   durationSeconds,
   hud,
+  track,
+  trackDurationSeconds,
   watermark = true,
   captureFrame,
   signal,
@@ -265,6 +281,13 @@ export async function exportFlyoverVideo({
   const quality = buildFlyoverExportQualities(durationSeconds)[fps];
   const codec = await pickSupportedH264Codec(fps, quality.bitrate, quality);
   if (!codec) throw new FlyoverExportUnsupportedError();
+
+  const progressStats: FlyoverTrackStats | null =
+    track && track.length >= 2
+      ? buildFlyoverTrackStats(track, {
+          fallbackDurationSeconds: trackDurationSeconds,
+        })
+      : null;
 
   const canvas = document.createElement('canvas');
   canvas.width = quality.width;
@@ -326,10 +349,14 @@ export async function exportFlyoverVideo({
       const frame = await captureFrame(progress);
       throwIfAborted(signal);
 
+      const frameStats = progressStats
+        ? flyoverStatsAtProgress(progressStats, progress)
+        : null;
+
       context.fillStyle = '#0D1112';
       context.fillRect(0, 0, quality.width, quality.height);
       if (frame) drawCapturedFrame(context, frame, quality.width, quality.height);
-      drawHud(context, hud, progress, quality.width, quality.height);
+      drawHud(context, hud, progress, frameStats, quality.width, quality.height);
       if (watermark) drawVideoWatermark(context, quality.width, quality.height);
 
       let videoFrame: VideoFrame | null = null;
@@ -555,6 +582,7 @@ function drawHud(
   context: CanvasRenderingContext2D,
   hud: FlyoverExportHud,
   progress: number,
+  frameStats: FlyoverStatsSnapshot | null,
   width: number,
   height: number,
 ) {
@@ -609,12 +637,25 @@ function drawHud(
   context.strokeStyle = 'rgba(255,255,255,0.14)';
   context.stroke();
 
-  const cells = [
-    { label: 'JARAK', value: `${hud.distanceKm} km` },
-    { label: 'ELEVASI', value: `${hud.elevationMeters} m` },
-    { label: 'DURASI', value: hud.duration },
-    { label: hud.paceLabel, value: hud.paceValue },
-  ];
+  const cells = frameStats
+    ? [
+        { label: 'JARAK', value: `${formatDistanceKm(frameStats.distanceMeters)} km` },
+        {
+          label: 'ELEVASI',
+          value: `${Math.round(frameStats.elevationGainMeters)} m`,
+        },
+        { label: 'DURASI', value: formatDuration(frameStats.elapsedSeconds) },
+        {
+          label: 'KECEPATAN',
+          value: `${formatSpeed(frameStats.speedKmh)} km/j`,
+        },
+      ]
+    : [
+        { label: 'JARAK', value: `${hud.distanceKm} km` },
+        { label: 'ELEVASI', value: `${hud.elevationMeters} m` },
+        { label: 'DURASI', value: hud.duration },
+        { label: hud.paceLabel, value: hud.paceValue },
+      ];
   const innerWidth = cardWidth - 48;
   const cellWidth = innerWidth / cells.length;
 
@@ -657,9 +698,9 @@ function drawHud(
 /**
  * Slim ALLMOVA lockup on every export, free or pro.
  *
- * The width drives the scale so the mark stays around 18% of the frame at every
- * export quality. The HUD card hugs the bottom edge, so the lockup sits just
- * above it instead of running into the stats.
+ * The mark sits in a semi-transparent dark pill above the stats card so the
+ * white wordmark keeps its contrast over bright terrain, satellite imagery and
+ * a dark night map alike.
  */
 function drawVideoWatermark(
   context: CanvasRenderingContext2D,
@@ -671,11 +712,26 @@ function drawVideoWatermark(
   const hudTop = height - (HUD_MARGIN + CARD_HEIGHT) * hudScale;
   const gap = Math.round(14 * hudScale);
 
-  drawAllmovaLogoOnCanvas(
-    context,
-    width - logoWidth - margin,
-    hudTop - logoHeight - gap,
-    scale,
-    { variant: 'compact', opacity: 0.94 },
-  );
+  const logoX = width - logoWidth - margin;
+  const logoY = hudTop - logoHeight - gap;
+  const padX = Math.round(logoHeight * 0.42);
+  const padY = Math.round(logoHeight * 0.28);
+  const pillX = logoX - padX;
+  const pillY = logoY - padY;
+  const pillWidth = logoWidth + padX * 2;
+  const pillHeight = logoHeight + padY * 2;
+
+  context.save();
+  roundedRect(context, pillX, pillY, pillWidth, pillHeight, pillHeight / 2);
+  context.fillStyle = 'rgba(12, 14, 18, 0.78)';
+  context.fill();
+  context.lineWidth = Math.max(1, Math.round(scale * 1.5));
+  context.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  context.stroke();
+  context.restore();
+
+  drawAllmovaLogoOnCanvas(context, logoX, logoY, scale, {
+    variant: 'compact',
+    opacity: 0.96,
+  });
 }

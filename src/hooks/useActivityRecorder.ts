@@ -25,6 +25,7 @@ import {
   type GpsFilter,
 } from '@/lib/gpsFilter';
 import { createRecordingClock, type RecordingClock } from '@/lib/recordingClock';
+import { resolveRecordingDurations } from '@/lib/recordingDuration';
 import { isAutoPauseEnabled, setAutoPauseEnabled as persistAutoPausePreference } from '@/lib/recorderSettings';
 import {
   startLocationWatch,
@@ -63,7 +64,10 @@ export type FinishResult = {
   coordinates: LngLatEle[];
   distanceMeters: number;
   elevationGainMeters: number;
+  /** Wall-clock span minus manual pauses; auto-pause never shortens it. */
   durationSeconds: number;
+  /** Time actually spent moving, derived from the GPS timestamps. */
+  movingSeconds: number;
   usedGpsAltitude: boolean;
   /** Set when the track clearly lost its GPS signal (see `trackGapWarning`). */
   trackWarning: string | null;
@@ -137,6 +141,16 @@ export function useActivityRecorder() {
    * so every duration is derived from `Date.now()` and the pause windows.
    */
   const clockRef = useRef<RecordingClock>(createRecordingClock());
+  /**
+   * Manual pause windows only. The wall-clock duration model also pauses for
+   * auto-pause, but that is a live HUD convenience: a replayed buffer fix can
+   * enter auto-pause long after the fact, and folding that into the saved
+   * duration would turn a ten-minute pocket ride into thirty seconds.
+   */
+  const manualPauseRef = useRef<{ totalMs: number; startedAt: number | null }>({
+    totalMs: 0,
+    startedAt: null,
+  });
   /** True while the Record tab is open, so the GPS badge has live data before Start. */
   const previewRef = useRef(false);
   const filterRef = useRef<GpsFilter | null>(null);
@@ -257,7 +271,8 @@ export function useActivityRecorder() {
       if (phase !== 'recording' && phase !== 'auto-paused') return;
 
       // Historical fixes are backfilled instead of being dropped as `stale`.
-      const backfill = replay || ageMs > MAX_FIX_AGE_MS;
+      const historical = replay || ageMs > MAX_FIX_AGE_MS;
+      const backfill = historical;
       const result = getFilter().push(sample, { backfill });
 
       // Auto-pause reads the measured speed even when the fix itself is dropped:
@@ -265,8 +280,13 @@ export function useActivityRecorder() {
       // to reach the state machine so the timer can stop and start again. The
       // unsmoothed value is used so the first stationary fix pauses promptly and
       // the first moving fix resumes even when Android reports `speed = null`.
-      // Replayed fixes are judged on their own timestamp, not on the wall clock.
-      if (autoPauseEnabledRef.current) {
+      //
+      // Only a live fix may drive the pause state: a buffered/backlog fix is
+      // replayed long after it was recorded, so `Date.now()` would pause the
+      // wall clock at the replay moment and turn the whole pocket ride into a
+      // pause. The saved duration ignores auto-pause entirely, and the HUD is
+      // correct as soon as the next live fix arrives.
+      if (autoPauseEnabledRef.current && !historical) {
         const measured = result.instantSpeedKmh ?? result.speedKmh;
         const update = getAutoPause().update(measured, sample.time);
         if (update.changed) {
@@ -438,6 +458,7 @@ export function useActivityRecorder() {
       recordingStartTimeRef.current = startedAt;
       clockRef.current = createRecordingClock();
       clockRef.current.start(startedAt);
+      manualPauseRef.current = { totalMs: 0, startedAt: null };
       setFinishResult(null);
       setNotice(null);
       setGpsError(null);
@@ -462,6 +483,7 @@ export function useActivityRecorder() {
     if (phaseRef.current !== 'recording') return;
     const now = Date.now();
     clockRef.current.pause(now);
+    manualPauseRef.current.startedAt = now;
     getAutoPause().reset();
     setPhase('paused');
     phaseRef.current = 'paused';
@@ -475,6 +497,11 @@ export function useActivityRecorder() {
     if (phaseRef.current !== 'paused' && phaseRef.current !== 'auto-paused') return;
     const now = Date.now();
     getAutoPause().reset();
+    const manual = manualPauseRef.current;
+    if (manual.startedAt !== null) {
+      manual.totalMs += Math.max(0, now - manual.startedAt);
+      manual.startedAt = null;
+    }
     clockRef.current.resume(now);
     setPhase('recording');
     phaseRef.current = 'recording';
@@ -487,7 +514,17 @@ export function useActivityRecorder() {
     if (phaseRef.current === 'idle' || phaseRef.current === 'finishing') return null;
     const stoppedAt = Date.now();
     clockRef.current.stop(stoppedAt);
-    const activeMs = clockRef.current.activeMs(stoppedAt);
+    // Freeze the manual pause window at Finish too: the clock is stopped, so a
+    // later Resume must fold this gap into the manual total instead of counting
+    // it as recording time.
+    const manual = manualPauseRef.current;
+    if (manual.startedAt === null) {
+      manual.startedAt = stoppedAt;
+    } else {
+      manual.totalMs += Math.max(0, stoppedAt - manual.startedAt);
+      manual.startedAt = stoppedAt;
+    }
+    const manualPausedMs = manual.totalMs;
     // Replay everything the native service buffered *before* the service and
     // the watcher are stopped, then sweep once more afterwards so the fixes
     // recorded with the screen locked are never left behind. Both drains run
@@ -534,15 +571,21 @@ export function useActivityRecorder() {
         .filter((value): value is number => value !== null && Number.isFinite(value)),
     );
 
-    const durationSeconds = Math.round(activeMs / 1000);
+    const durationSeconds = resolveRecordingDurations({
+      startedAt: clockRef.current.startedAt,
+      stoppedAt,
+      manualPausedMs,
+      points: cleaned.map((point) => ({ lat: point.lat, lng: point.lng, time: point.time })),
+    });
 
     const result: FinishResult = {
       coordinates,
       distanceMeters: enriched.distanceMeters,
       elevationGainMeters: usedGpsAltitude ? gpsAltitudeGain : enriched.elevationGainMeters,
-      durationSeconds,
+      durationSeconds: durationSeconds.elapsedSeconds,
+      movingSeconds: durationSeconds.movingSeconds,
       usedGpsAltitude,
-      trackWarning: trackGapWarning(cleaned, durationSeconds),
+      trackWarning: trackGapWarning(cleaned, durationSeconds.elapsedSeconds),
     };
 
     setFinishResult(result);
@@ -573,6 +616,7 @@ export function useActivityRecorder() {
     lastFixTimeRef.current = null;
     liveFixTimeRef.current = 0;
     recordingStartTimeRef.current = 0;
+    manualPauseRef.current = { totalMs: 0, startedAt: null };
   }, [stopBackgroundService]);
 
   const saveActivity = useCallback(async (title: string, rpe?: number | null) => {
@@ -669,6 +713,14 @@ export function useActivityRecorder() {
       paused: saved.status !== 'recording',
       at: restoredAt,
     });
+    // The stored session only knows its active total, so the wall-clock span
+    // that was already excluded (auto-pause, app closed) becomes the manual
+    // baseline. A recording session keeps counting from this moment on.
+    const restoredElapsedMs = Math.max(0, restoredAt - saved.startedAt);
+    manualPauseRef.current = {
+      totalMs: Math.max(0, restoredElapsedMs - saved.activeMs),
+      startedAt: saved.status === 'recording' ? null : restoredAt,
+    };
     lastFixTimeRef.current = saved.points[saved.points.length - 1]?.time ?? null;
     liveFixTimeRef.current = 0;
     // The restored session starts at its own first point; anything older is a

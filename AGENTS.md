@@ -396,6 +396,8 @@ npm run test:offline        # tile bbox/corridor, estimates, cap, PRO gate (scri
 npm run test:place          # coordinate/Maps-URL parsing, ID abbreviations, distance (scripts/place-search.test.mjs)
 npm run test:snap           # Valhalla deviation guard + elevation-only enrichment (scripts/valhalla-snap.test.mjs)
 npm run test:route          # hybrid per-segment routing, smart fallback, 3D distance + Naismith (scripts/route-builder.test.mjs)
+npm run test:duration       # pocket-screen elapsed/moving duration (scripts/recording-duration.test.mjs)
+npm run test:flyover        # progressive video HUD stats + smoothed speed (scripts/flyover-stats.test.mjs)
 npm test                    # all of the above
 ```
 
@@ -473,6 +475,24 @@ The product/technical documentation lives in `docs/` and is kept in sync with `m
 
 Recently shipped and stable on `main`:
 
+- **Recording duration when the screen is off** — `src/lib/recordingDuration.ts`
+  (`computeElapsedSeconds`, `movingSecondsFromTrack`, `resolveRecordingDurations`). The saved
+  duration is `Finish - Start - manualPausedMs`, so auto-pause replayed from the native buffer
+  can no longer turn a pocket ride into 30 s (and 519 km/h). Moving time is summed from the GPS
+  point timestamps (segments ≥ 1.5 m), falling back to elapsed when timestamps are missing.
+  Historical/buffered fixes never drive auto-pause (they would pause the clock at replay time),
+  and the Finish summary reads `finishResult.durationSeconds`, not the live HUD tick.
+- **Poster Peta 3D consistency** — `sharePoster.ts` raises the route casing/core layers to the
+  top with `map.moveLayer` (above 3D `fill-extrusion` buildings and labels), waits for
+  `idle` **and** `map.isSourceLoaded(ROUTE_SOURCE_ID)`, then `triggerRepaint()` + two
+  `requestAnimationFrame` ticks before capture. Start/finish pins stay painted on the snapshot.
+- **Video Export live stats + ALLMOVA dark pill** — `src/lib/flyoverStats.ts` builds cumulative
+  distance/gain/duration plus a 5-segment smoothed instantaneous speed; `flyoverExporter.ts`
+  redraws the HUD cells at every `progress` (0 → 1) and wraps the top-right lockup in a
+  semi-transparent dark pill (`rgba(12,14,18,0.78)` + `rgba(255,255,255,0.14)` border).
+- **Transparent sticker sport icons** — `shareCard.ts` `drawSportIcon` now draws a distinct
+  bike, forward-leaning runner (`run`), upright walker (`walking`) and the same mountain
+  silhouette as the Route tab's Hike icon (`hike`).
 - **Panduan Penggunaan** button → `https://allmova.vercel.app/tutorial` (`src/lib/tutorial.ts`;
   native Custom Tab via `openTutorial()`).
 - **`public.announcements` broadcast + bell top overlay** — `announcements.ts`,

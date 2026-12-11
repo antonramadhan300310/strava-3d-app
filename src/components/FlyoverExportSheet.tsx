@@ -114,6 +114,8 @@ export default function FlyoverExportSheet({
           fps: quality,
           durationSeconds,
           hud: buildFlyoverExportHud(activity),
+          track: activity.coordinates,
+          trackDurationSeconds: activity.durationSeconds,
           watermark: true,
           captureFrame,
           signal: controller.signal,
