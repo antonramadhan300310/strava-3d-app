@@ -490,9 +490,11 @@ Recently shipped and stable on `main`:
   distance/gain/duration plus a 5-segment smoothed instantaneous speed; `flyoverExporter.ts`
   redraws the HUD cells at every `progress` (0 → 1) and wraps the top-right lockup in a
   semi-transparent dark pill (`rgba(12,14,18,0.78)` + `rgba(255,255,255,0.14)` border).
-- **Transparent sticker sport icons** — `shareCard.ts` `drawSportIcon` now draws a distinct
-  bike, forward-leaning runner (`run`), upright walker (`walking`) and the same mountain
-  silhouette as the Route tab's Hike icon (`hike`).
+- **Transparent sticker sport icons** — `shareCard.ts` `drawSportIcon` draws all four sports as
+  one uniform monoline outline family (64×64 grid, `lineCap`/`lineJoin` round, no filled blocks,
+  main stroke 4 / detail 2.6): a cyclist on a two-wheel frame, a forward-leaning runner with three
+  speed marks and a thin ground line, an upright walker, and a hiker with backpack + trekking pole
+  climbing a slope. The glyph is sticker-only, so Route/Record/Activities icons are untouched.
 - **Panduan Penggunaan** button → `https://allmova.vercel.app/tutorial` (`src/lib/tutorial.ts`;
   native Custom Tab via `openTutorial()`).
 - **`public.announcements` broadcast + bell top overlay** — `announcements.ts`,
