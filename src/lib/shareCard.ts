@@ -868,7 +868,14 @@ function drawRoute(
   drawRouteEndpointBadge(ctx, 'finish', end.x, end.y, 19);
 }
 
-/** Sport glyph for the sticker header. */
+/**
+ * Sport glyph for the transparent sticker header.
+ *
+ * All four sports share one monoline outline style: a 64×64 grid, round caps
+ * and joins, no filled blocks, and the same main stroke weight. Detail lines
+ * (speed marks, ground/slope, pole) are slightly thinner so the figure stays
+ * the focal point at every export ratio.
+ */
 function drawSportIcon(
   ctx: CanvasRenderingContext2D,
   activityType: ActivityType,
@@ -877,107 +884,153 @@ function drawSportIcon(
   size: number,
   color: string,
 ) {
+  const MAIN = 4;
+  const DETAIL = 2.6;
+
   ctx.save();
   ctx.translate(centerX - size / 2, centerY - size / 2);
   ctx.scale(size / 64, size / 64);
   ctx.strokeStyle = color;
-  ctx.fillStyle = color;
-  ctx.lineWidth = 4.5;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   stickerShadow(ctx);
 
+  const outline = (width: number, path: () => void) => {
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    path();
+    ctx.stroke();
+  };
+
+  const head = (x: number, y: number, r = 4.2) => {
+    ctx.moveTo(x + r, y);
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+  };
+
   if (activityType === 'cycling') {
-    // Two wheels and the diamond frame, with the handlebar and saddle bars.
-    ctx.beginPath();
-    ctx.arc(14, 46, 11, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(50, 46, 11, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(14, 46);
-    ctx.lineTo(28, 24);
-    ctx.lineTo(42, 24);
-    ctx.lineTo(50, 46);
-    ctx.moveTo(28, 24);
-    ctx.lineTo(38, 46);
-    ctx.lineTo(50, 46);
-    ctx.moveTo(24, 21);
-    ctx.lineTo(32, 24);
-    ctx.moveTo(38, 24);
-    ctx.lineTo(44, 20);
-    ctx.stroke();
+    outline(MAIN, () => {
+      // Wheels.
+      ctx.moveTo(25.5, 44);
+      ctx.arc(15, 44, 10.5, 0, Math.PI * 2);
+      ctx.moveTo(59.5, 44);
+      ctx.arc(49, 44, 10.5, 0, Math.PI * 2);
+      // Diamond frame, fork, saddle and handlebar.
+      ctx.moveTo(15, 44);
+      ctx.lineTo(26, 28);
+      ctx.lineTo(33, 44);
+      ctx.lineTo(15, 44);
+      ctx.moveTo(26, 28);
+      ctx.lineTo(44, 26);
+      ctx.lineTo(33, 44);
+      ctx.moveTo(44, 26);
+      ctx.lineTo(49, 44);
+      ctx.moveTo(20, 26.5);
+      ctx.lineTo(29, 26.5);
+      ctx.moveTo(44, 26);
+      ctx.lineTo(43, 22.5);
+      ctx.moveTo(39, 22.5);
+      ctx.lineTo(47, 22);
+      // Rider: torso, arm to the bar, leg to the pedal.
+      ctx.moveTo(26.5, 25);
+      ctx.lineTo(33, 15);
+      ctx.moveTo(32.5, 17);
+      ctx.lineTo(39, 21.5);
+      ctx.lineTo(44, 22);
+      ctx.moveTo(26.5, 26);
+      ctx.lineTo(35, 35);
+      ctx.lineTo(33, 44);
+      head(35.5, 10.5);
+    });
   } else if (activityType === 'run') {
-    // Forward-leaning runner: head, torso, bent arms and a wide stride.
-    ctx.beginPath();
-    ctx.arc(42, 12, 6.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.beginPath();
-    // Torso
-    ctx.moveTo(37, 22);
-    ctx.lineTo(27, 39);
-    // Front arm
-    ctx.moveTo(37, 22);
-    ctx.lineTo(47, 28);
-    ctx.lineTo(53, 21);
-    // Back arm
-    ctx.moveTo(37, 22);
-    ctx.lineTo(27, 29);
-    ctx.lineTo(20, 36);
-    // Front leg
-    ctx.moveTo(27, 39);
-    ctx.lineTo(39, 44);
-    ctx.lineTo(48, 58);
-    // Back leg
-    ctx.moveTo(27, 39);
-    ctx.lineTo(16, 48);
-    ctx.lineTo(8, 60);
-    ctx.stroke();
+    outline(MAIN, () => {
+      // Forward-leaning runner: torso, arms, wide stride.
+      ctx.moveTo(36, 19);
+      ctx.lineTo(27, 33);
+      ctx.moveTo(35, 21);
+      ctx.lineTo(44, 26);
+      ctx.lineTo(50, 20);
+      ctx.moveTo(34, 21);
+      ctx.lineTo(27, 23.5);
+      ctx.lineTo(22, 29);
+      ctx.moveTo(27, 33);
+      ctx.lineTo(38, 40);
+      ctx.lineTo(46, 53);
+      ctx.moveTo(27, 33);
+      ctx.lineTo(18, 43);
+      ctx.lineTo(10, 53);
+      head(40, 12);
+    });
+    outline(DETAIL, () => {
+      // Speed marks behind the body and the thin ground line.
+      ctx.moveTo(2, 18);
+      ctx.lineTo(10, 18);
+      ctx.moveTo(1, 26);
+      ctx.lineTo(7, 26);
+      ctx.moveTo(4, 34);
+      ctx.lineTo(11, 34);
+      ctx.moveTo(6, 57);
+      ctx.lineTo(52, 57);
+    });
   } else if (activityType === 'walking') {
-    // Upright walker: straight torso, swinging arms and a calm step.
-    ctx.beginPath();
-    ctx.arc(32, 11, 6.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.beginPath();
-    // Torso
-    ctx.moveTo(32, 20);
-    ctx.lineTo(32, 40);
-    // Front arm
-    ctx.moveTo(32, 24);
-    ctx.lineTo(42, 33);
-    ctx.lineTo(45, 43);
-    // Back arm
-    ctx.moveTo(32, 24);
-    ctx.lineTo(22, 33);
-    ctx.lineTo(19, 43);
-    // Front leg
-    ctx.moveTo(32, 40);
-    ctx.lineTo(39, 50);
-    ctx.lineTo(40, 60);
-    // Back leg
-    ctx.moveTo(32, 40);
-    ctx.lineTo(25, 50);
-    ctx.lineTo(23, 60);
-    ctx.stroke();
+    outline(MAIN, () => {
+      // Upright walker: straight torso, swinging arms, relaxed step.
+      ctx.moveTo(32, 17);
+      ctx.lineTo(32, 36);
+      ctx.moveTo(32, 21);
+      ctx.lineTo(39, 28);
+      ctx.lineTo(40, 38);
+      ctx.moveTo(32, 21);
+      ctx.lineTo(25, 28);
+      ctx.lineTo(24, 38);
+      ctx.moveTo(32, 36);
+      ctx.lineTo(37.5, 46);
+      ctx.lineTo(39, 56);
+      ctx.moveTo(32, 36);
+      ctx.lineTo(26.5, 46);
+      ctx.lineTo(24.5, 56);
+      head(32, 11);
+    });
+    outline(DETAIL, () => {
+      // Feet.
+      ctx.moveTo(39, 56);
+      ctx.lineTo(44, 56);
+      ctx.moveTo(24.5, 56);
+      ctx.lineTo(19.5, 56);
+    });
   } else {
-    // Hike: the same mountain silhouette as the Route tab's Hike icon.
-    ctx.beginPath();
-    ctx.moveTo(6, 56);
-    ctx.lineTo(22, 20);
-    ctx.lineTo(32, 37);
-    ctx.lineTo(40, 24);
-    ctx.lineTo(58, 56);
-    ctx.closePath();
-    ctx.stroke();
-    // Snow cap on the main peak.
-    ctx.beginPath();
-    ctx.moveTo(17, 29);
-    ctx.lineTo(22, 20);
-    ctx.lineTo(27, 29);
-    ctx.stroke();
+    outline(MAIN, () => {
+      // Hiker leaning into the climb: torso, backpack, arms, stepping legs.
+      ctx.moveTo(27, 17);
+      ctx.lineTo(29, 33);
+      ctx.moveTo(23, 17.5);
+      ctx.lineTo(26, 18);
+      ctx.lineTo(27, 31);
+      ctx.lineTo(23, 31);
+      ctx.quadraticCurveTo(19, 31, 19, 27);
+      ctx.lineTo(19, 23);
+      ctx.quadraticCurveTo(19, 18, 23, 17.5);
+      ctx.closePath();
+      ctx.moveTo(28, 20);
+      ctx.lineTo(34, 24);
+      ctx.lineTo(36, 28);
+      ctx.moveTo(27, 20);
+      ctx.lineTo(21, 26);
+      ctx.lineTo(23, 32);
+      ctx.moveTo(29, 33);
+      ctx.lineTo(34, 41);
+      ctx.lineTo(37, 48);
+      ctx.moveTo(29, 33);
+      ctx.lineTo(24, 43);
+      ctx.lineTo(21, 52);
+      head(27, 11);
+    });
+    outline(DETAIL, () => {
+      // Slope and trekking pole planted ahead of the stride.
+      ctx.moveTo(3, 57);
+      ctx.lineTo(61, 42);
+      ctx.moveTo(36, 28);
+      ctx.lineTo(46, 46);
+    });
   }
 
   ctx.restore();
