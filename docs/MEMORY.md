@@ -37,20 +37,13 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
    elevation deadband **2.5 m**.
 7. **Batas wajar Estimasi Power 0–1500 W** — `powerAndEffort.ts` meng-clamp daya segmen ke
    `[0, 1500]`, melewati segmen dengan gap > 30 s atau kecepatan di luar 0.5–25 m/s.
-8. **Layer Satelit HD (Esri World Imagery)** — `src/lib/mapStyle.ts` membangun gaya hybrid:
-   raster Esri `World_Imagery` (`tileSize` 256, `maxzoom` 19, atribusi
-   `© Esri, Maxar, Earthstar Geographics`) + layer jalan/label Liberty transparan di atasnya
-   (layer `fill` dibuang agar foto tetap terlihat). Gaya di-fetch dengan timeout 6 s, di-cache
-   setelah sukses, dan **tidak** di-cache saat gagal supaya memilih Satelit HD lagi setelah
-   sinyal pulih mencoba ulang. `mapStyleSanitizer.ts` memberi teks putih + halo gelap pada semua
-   layer label, jalan menjadi garis putih transparan. `MapLayerSwitcher.tsx` (portal
-   `z-[9999]`, catatan "Butuh internet") dipakai `MapView` (Routes/Record) dan `ActivityDetail`
-   (Activities); pilihan disimpan di `localStorage` (`tracker3d_base_map_style`) dan disinkronkan
-   antar-layar lewat `subscribeBaseMapStyle`. `sharePoster.ts` menerima `baseStyle` sehingga
-   Poster Peta 3D & Video Export memakai layer yang sama (tile Esri mengirim
-   `Access-Control-Allow-Origin: *`, jadi kanvas tidak tainted). Tile gagal diabaikan; `MapView`
-   menampilkan chip satu-ketuk "pakai peta standar". OTA-safe: tanpa perubahan `android/` dan
-   tanpa dependency baru. Tes: `npm run test:mapstyle`.
+8. **Satu layer dasar (opsi Satelit HD dicabut)** — `src/lib/mapStyle.ts` hanya membangun gaya
+   **OpenFreeMap Liberty** (atau `outdoor-v2` MapTiler bila key tersedia) lewat
+   `initialMapStyle(provider)`; tidak ada lagi gaya citra yang di-fetch, `MapLayerSwitcher.tsx`
+   dan parameter `baseStyle` di `sharePoster.ts`/`offlineMaps.ts` sudah dihapus. Pilihan layer
+   lama di `localStorage` (`tracker3d_base_map_style`) dibersihkan oleh `clearLegacyBaseMapStyle()`
+   sehingga nilai `satellite` dari build sebelumnya otomatis jatuh ke Outdoor tanpa layar kosong.
+   OTA-safe: tanpa perubahan `android/` dan tanpa dependency baru. Tes: `npm run test:mapstyle`.
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting
 

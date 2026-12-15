@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 /**
- * Regression test for the MapLibre base styles (`src/lib/mapStyle.ts`) and the
- * satellite label treatment (`src/lib/mapStyleSanitizer.ts`).
+ * Regression test for the base map style (`src/lib/mapStyle.ts`) and the
+ * basemap treatment (`src/lib/mapStyleSanitizer.ts`).
  *
- * - Satelit HD is Esri World Imagery at z19 with the required attribution,
- * - the imagery is the bottom layer and the vector roads/labels sit above it,
- * - no vector fill layer covers the photo,
- * - a failed style fetch is not cached (retry after regaining signal works),
- * - the layer choice round-trips through localStorage and notifies subscribers,
- * - satellite labels become white with a dark halo and restore on switch-back.
+ * The app ships a single Outdoor base. The Esri World Imagery layer ("Satelit
+ * HD") was removed, so this test pins that:
  *
- * Only the real source modules are exercised; `fetch` and the DOM storage
- * boundary are stubbed.
+ * - no satellite style is built or exported and no style fetch happens,
+ * - the Open Data provider stays on the OpenFreeMap Liberty vector style,
+ * - MapTiler without a key falls back to the flat dark style,
+ * - a `satellite` value stored by an older build is dropped (Outdoor wins),
+ * - the sanitizer keeps neutralising roads and keeps the Hike treatment.
+ *
+ * Only the real source modules are exercised; the DOM storage boundary is
+ * stubbed and `fetch` is watched to prove it is never called.
  *
  * Usage: node scripts/map-style.test.mjs
  */
@@ -43,62 +45,20 @@ await transpile('mapStyleSanitizer');
 
 const LIBERTY_URL = 'https://tiles.openfreemap.org/styles/liberty';
 
-const LIBERTY = {
-  version: 8,
-  glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
-  sprite: 'https://tiles.openfreemap.org/sprites/liberty',
-  sources: {
-    openmaptiles: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' },
-  },
-  layers: [
-    { id: 'background', type: 'background', paint: { 'background-color': '#ffffff' } },
-    { id: 'landuse', type: 'fill', source: 'openmaptiles', 'source-layer': 'landuse' },
-    { id: 'water', type: 'fill', source: 'openmaptiles', 'source-layer': 'water' },
-    { id: 'roads', type: 'line', source: 'openmaptiles', 'source-layer': 'transportation' },
-    {
-      id: 'place-labels',
-      type: 'symbol',
-      source: 'openmaptiles',
-      'source-layer': 'place',
-      layout: { 'text-field': '{name}' },
-    },
-    {
-      id: 'orphan-labels',
-      type: 'symbol',
-      source: 'missing-source',
-      layout: { 'text-field': '{name}' },
-    },
-  ],
-};
-
 // Minimal DOM storage so the module's browser-only helpers can run in Node.
 const storage = new Map();
-const listeners = new Map();
 globalThis.window = {
   localStorage: {
     getItem: (key) => (storage.has(key) ? storage.get(key) : null),
     setItem: (key, value) => storage.set(key, value),
-  },
-  addEventListener: (type, handler) => {
-    const set = listeners.get(type) ?? new Set();
-    set.add(handler);
-    listeners.set(type, set);
-  },
-  removeEventListener: (type, handler) => {
-    listeners.get(type)?.delete(handler);
-  },
-  dispatchEvent: (event) => {
-    for (const handler of listeners.get(event.type) ?? []) handler(event);
-    return true;
+    removeItem: (key) => storage.delete(key),
   },
 };
 
 let fetchCalls = [];
-let fetchMode = 'fail';
 globalThis.fetch = async (url) => {
   fetchCalls.push(String(url));
-  if (fetchMode === 'fail') throw new Error('offline');
-  return { ok: true, json: async () => LIBERTY };
+  throw new Error('the base map style must never be fetched');
 };
 
 const results = [];
@@ -116,162 +76,107 @@ try {
   const mapStyle = await import(pathToFileURL(path.join(tempDir, 'mapStyle.mjs')).href);
   const sanitizer = await import(pathToFileURL(path.join(tempDir, 'mapStyleSanitizer.mjs')).href);
 
-  const {
-    BASE_MAP_STYLE_LABELS,
-    ESRI_ATTRIBUTION,
-    ESRI_WORLD_IMAGERY_TILES,
-    FALLBACK_STYLE,
-    SATELLITE_MAX_ZOOM,
-    initialMapStyle,
-    readBaseMapStyle,
-    resolveMapStyle,
-    subscribeBaseMapStyle,
-    writeBaseMapStyle,
-  } = mapStyle;
+  const { FALLBACK_STYLE, clearLegacyBaseMapStyle, initialMapStyle } = mapStyle;
   const { applyCleanAllmovaMapStyle } = sanitizer;
 
-  await check('a failed style fetch falls back instead of throwing', async () => {
-    const style = await resolveMapStyle('opendata', 'satellite');
-    assert.equal(style, FALLBACK_STYLE);
-    assert.equal(fetchCalls.length, 1);
-    assert.equal(fetchCalls[0], LIBERTY_URL);
+  await check('the Open Data base stays the synchronous Liberty vector style', () => {
+    assert.equal(initialMapStyle('opendata'), LIBERTY_URL);
   });
 
-  await check('Satelit HD uses Esri World Imagery at z19 with attribution', async () => {
-    fetchMode = 'ok';
-    const style = await resolveMapStyle('opendata', 'satellite');
-    assert.equal(typeof style, 'object');
-
-    const source = style.sources['esri-satellite'];
-    assert.equal(source.type, 'raster');
-    assert.deepEqual(source.tiles, [ESRI_WORLD_IMAGERY_TILES]);
-    assert.equal(source.tileSize, 256);
-    assert.equal(source.maxzoom, SATELLITE_MAX_ZOOM);
-    assert.equal(SATELLITE_MAX_ZOOM, 19);
-    assert.equal(source.attribution, ESRI_ATTRIBUTION);
-    assert.match(ESRI_ATTRIBUTION, /Esri, Maxar, Earthstar Geographics/);
+  await check('MapTiler without a key falls back to the flat dark style', () => {
+    assert.equal(initialMapStyle('maptiler'), FALLBACK_STYLE);
+    assert.equal(FALLBACK_STYLE.sources && Object.keys(FALLBACK_STYLE.sources).length, 0);
   });
 
-  await check('imagery sits at the bottom and roads/labels stack above it', async () => {
-    const style = await resolveMapStyle('opendata', 'satellite');
-    const ids = style.layers.map((layer) => layer.id);
-    assert.equal(ids[0], 'satellite-background');
-    assert.equal(ids[1], 'satellite-imagery');
-    assert.ok(ids.indexOf('roads') > ids.indexOf('satellite-imagery'));
-    assert.ok(ids.indexOf('place-labels') > ids.indexOf('satellite-imagery'));
-    assert.ok(ids.indexOf('place-labels') > ids.indexOf('roads'));
+  await check('resolving a base style never touches the network', () => {
+    assert.deepEqual(fetchCalls, []);
   });
 
-  await check('no vector fill covers the satellite photo', async () => {
-    const style = await resolveMapStyle('opendata', 'satellite');
-    assert.equal(style.layers.some((layer) => layer.type === 'fill'), false);
-    assert.equal(style.layers.some((layer) => layer.type === 'raster'), true);
+  await check('no satellite style is exported anymore', () => {
+    for (const name of [
+      'ESRI_WORLD_IMAGERY_TILES',
+      'ESRI_ATTRIBUTION',
+      'ESRI_SATELLITE_SOURCE_ID',
+      'SATELLITE_MAX_ZOOM',
+      'BASE_MAP_STYLE_LABELS',
+      'resolveMapStyle',
+      'readBaseMapStyle',
+      'writeBaseMapStyle',
+      'subscribeBaseMapStyle',
+    ]) {
+      assert.equal(name in mapStyle, false, `${name} should be gone`);
+    }
   });
 
-  await check('layers with a missing source are dropped', async () => {
-    const style = await resolveMapStyle('opendata', 'satellite');
-    assert.equal(style.layers.some((layer) => layer.id === 'orphan-labels'), false);
+  await check('the style module no longer references Esri World Imagery', async () => {
+    const source = await readFile(path.join(root, 'src/lib/mapStyle.ts'), 'utf8');
+    assert.equal(/arcgisonline|World_Imagery|World Imagery/.test(source), false);
   });
 
-  await check('a built style is cached (no extra fetch)', async () => {
-    const before = fetchCalls.length;
-    await resolveMapStyle('opendata', 'satellite');
-    assert.equal(fetchCalls.length, before);
+  await check('the basemap sanitizer has no satellite branch left', async () => {
+    const source = await readFile(path.join(root, 'src/lib/mapStyleSanitizer.ts'), 'utf8');
+    assert.equal(/isSatellite|SATELLITE_/.test(source), false);
   });
 
-  await check('Outdoor stays the synchronous vector style', async () => {
-    assert.equal(initialMapStyle('opendata', 'outdoor'), LIBERTY_URL);
-    assert.equal(await resolveMapStyle('opendata', 'outdoor'), LIBERTY_URL);
+  await check('a stored satellite choice is dropped so Outdoor wins', () => {
+    storage.set('tracker3d_base_map_style', 'satellite');
+    clearLegacyBaseMapStyle();
+    assert.equal(storage.has('tracker3d_base_map_style'), false);
+    assert.equal(initialMapStyle('opendata'), LIBERTY_URL);
   });
 
-  await check('the layer labels match the UI copy', () => {
-    assert.equal(BASE_MAP_STYLE_LABELS.satellite, 'Satelit HD');
-    assert.equal(BASE_MAP_STYLE_LABELS.outdoor, 'Outdoor');
-  });
-
-  await check('the layer choice round-trips through localStorage', () => {
-    assert.equal(readBaseMapStyle(), 'outdoor');
-    writeBaseMapStyle('satellite');
-    assert.equal(readBaseMapStyle(), 'satellite');
-    assert.equal(window.localStorage.getItem('tracker3d_base_map_style'), 'satellite');
-    writeBaseMapStyle('outdoor');
-    assert.equal(readBaseMapStyle(), 'outdoor');
-  });
-
-  await check('subscribers hear a layer change once', () => {
-    const seen = [];
-    const unsubscribe = subscribeBaseMapStyle((style) => seen.push(style));
-    writeBaseMapStyle('satellite');
-    unsubscribe();
-    writeBaseMapStyle('outdoor');
-    assert.deepEqual(seen, ['satellite']);
-  });
-
-  await check('an unknown stored value is ignored', () => {
-    window.localStorage.setItem('tracker3d_base_map_style', 'streets');
-    assert.equal(readBaseMapStyle(), 'outdoor');
-  });
-
-  await check('satellite labels turn white with a dark halo', () => {
-    const layers = [
-      {
-        id: 'place-labels',
-        type: 'symbol',
-        source: 'openmaptiles',
-        layout: { 'text-field': '{name}' },
-        paint: { 'text-color': '#333333' },
+  await check('blocked storage cannot break the map', () => {
+    const original = globalThis.window.localStorage;
+    globalThis.window.localStorage = {
+      getItem() {
+        throw new Error('blocked');
       },
-      {
-        id: 'poi-shops',
-        type: 'symbol',
-        source: 'openmaptiles',
-        layout: { 'text-field': '{name}' },
-        paint: { 'text-color': '#333333' },
+      setItem() {
+        throw new Error('blocked');
       },
-      {
-        id: 'route-line-layer',
-        type: 'line',
-        source: 'route-line',
-        paint: { 'line-color': '#B9F51E' },
+      removeItem() {
+        throw new Error('blocked');
       },
-    ];
-    const map = fakeMap(layers);
+    };
+    try {
+      assert.doesNotThrow(() => clearLegacyBaseMapStyle());
+    } finally {
+      globalThis.window.localStorage = original;
+    }
+  });
 
-    applyCleanAllmovaMapStyle(map, { isSatellite: true });
+  await check('roads are neutralised and the route keeps its lime', () => {
+    const map = fakeMap(baseLayers());
 
-    assert.equal(map.paintOf('place-labels', 'text-color'), '#FFFFFF');
-    assert.equal(map.paintOf('place-labels', 'text-halo-color'), 'rgba(13, 17, 18, 0.88)');
-    assert.equal(map.paintOf('place-labels', 'text-halo-width'), 1.5);
-    assert.equal(map.paintOf('poi-shops', 'text-color'), '#FFFFFF');
-    assert.equal(map.layoutOf('poi-shops', 'visibility'), 'visible');
+    applyCleanAllmovaMapStyle(map, { sportMode: 'cycling' });
+
+    assert.equal(map.paintOf('road-motorway', 'line-color'), '#FFFFFF');
+    assert.equal(map.paintOf('road-motorway', 'line-width'), 3);
+    assert.equal(map.paintOf('road-residential', 'line-color'), '#F1F5F9');
     assert.equal(map.paintOf('route-line-layer', 'line-color'), '#B9F51E');
+    assert.equal(map.layoutOf('poi-shops', 'visibility'), 'none');
+    assert.equal(map.paintOf('path-trail', 'line-color'), '#94a3b8');
   });
 
-  await check('switching back to Outdoor restores the label colour', () => {
-    const layers = [
-      {
-        id: 'place-labels',
-        type: 'symbol',
-        source: 'openmaptiles',
-        layout: { 'text-field': '{name}' },
-        paint: { 'text-color': '#333333' },
-      },
-      {
-        id: 'bare-labels',
-        type: 'symbol',
-        source: 'openmaptiles',
-        layout: { 'text-field': '{name}' },
-      },
-    ];
-    const map = fakeMap(layers);
+  await check('hike paints trails amber, keeps peaks and restores on switch back', () => {
+    const map = fakeMap(baseLayers());
 
-    applyCleanAllmovaMapStyle(map, { isSatellite: true });
-    assert.equal(map.paintOf('place-labels', 'text-color'), '#FFFFFF');
-    applyCleanAllmovaMapStyle(map, { isSatellite: false });
+    applyCleanAllmovaMapStyle(map, { sportMode: 'hike' });
 
-    assert.equal(map.paintOf('place-labels', 'text-color'), '#333333');
-    // The style never defined text-color here, so the override is removed.
-    assert.equal(map.paintOf('bare-labels', 'text-color'), null);
+    assert.equal(map.paintOf('path-trail', 'line-color'), '#D97706');
+    assert.equal(map.paintOf('path-trail', 'line-width'), 2.6);
+    assert.deepEqual(map.paintOf('path-trail', 'line-dasharray'), [2.5, 1.5]);
+    assert.equal(map.layoutOf('poi-peak', 'visibility'), 'visible');
+    assert.equal(map.layoutOf('poi-shops', 'visibility'), 'none');
+    assert.equal(map.paintOf('route-line-layer', 'line-color'), '#B9F51E');
+
+    applyCleanAllmovaMapStyle(map, { sportMode: 'cycling' });
+
+    assert.equal(map.paintOf('path-trail', 'line-color'), '#94a3b8');
+    assert.equal(map.paintOf('path-trail', 'line-width'), 1.2);
+    // The style never defined line-dasharray, so the override is removed.
+    assert.equal(map.paintOf('path-trail', 'line-dasharray'), null);
+    assert.equal(map.layoutOf('poi-peak', 'visibility'), 'none');
   });
 } finally {
   await rm(tempDir, { recursive: true, force: true });
@@ -280,6 +185,53 @@ try {
 console.log(results.join('\n'));
 if (process.exitCode) {
   console.error(`\n${results.filter((line) => line.startsWith('FAIL')).length} failing check(s).`);
+}
+
+function baseLayers() {
+  return [
+    { id: 'background', type: 'background', paint: { 'background-color': '#ffffff' } },
+    {
+      id: 'road-motorway',
+      type: 'line',
+      source: 'openmaptiles',
+      'source-layer': 'transportation',
+      paint: { 'line-color': '#888888', 'line-width': 4 },
+    },
+    {
+      id: 'road-residential',
+      type: 'line',
+      source: 'openmaptiles',
+      'source-layer': 'transportation',
+      paint: { 'line-color': '#888888', 'line-width': 1 },
+    },
+    {
+      id: 'path-trail',
+      type: 'line',
+      source: 'openmaptiles',
+      'source-layer': 'path',
+      paint: { 'line-color': '#94a3b8', 'line-width': 1.2 },
+    },
+    {
+      id: 'poi-shops',
+      type: 'symbol',
+      source: 'openmaptiles',
+      'source-layer': 'poi',
+      layout: { 'text-field': '{name}' },
+    },
+    {
+      id: 'poi-peak',
+      type: 'symbol',
+      source: 'openmaptiles',
+      'source-layer': 'poi',
+      layout: { 'text-field': '{name}' },
+    },
+    {
+      id: 'route-line-layer',
+      type: 'line',
+      source: 'route-line',
+      paint: { 'line-color': '#B9F51E' },
+    },
+  ];
 }
 
 function fakeMap(layers) {

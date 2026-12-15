@@ -203,24 +203,14 @@ dev server before building, and delete `.next/` before restarting it afterwards.
 - `src/lib/heatmapRenderer.ts` — paint for the three heatmap layers: charcoal `casing`
   (+8 px, blur 4), a soft `glow`, and the neon `core` (blur 1). Colour is a `step` on
   `weight`: cyan `#00E5FF` under 2, orange `#FF6D00` 2–4, laser red `#FF1744` from 5.
-- `src/lib/mapStyle.ts` + `src/components/MapLayerSwitcher.tsx` — base map layers. `outdoor`
-  (OpenFreeMap Liberty + AWS terrarium DEM) stays the default; `satellite` (UI **Satelit HD**)
-  is Esri World Imagery (`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/
-  MapServer/tile/{z}/{y}/{x}`, `tileSize` 256, `maxzoom` 19, attribution
-  `© Esri, Maxar, Earthstar Geographics`) with Liberty's roads/labels stacked transparently on
-  top (fill layers are dropped so the photo stays visible). The hybrid style is fetched with a
-  6 s timeout, cached once built, and a failed fetch is **not** cached, so choosing Satelit HD
-  again after regaining signal retries. `readBaseMapStyle`/`writeBaseMapStyle` keep the last
-  choice in `tracker3d_base_map_style` and `subscribeBaseMapStyle` syncs the main map with the
-  flyover. `MapLayerSwitcher` is the popover (portal, `z-[9999]`, "Butuh internet" under
-  Satelit HD) shared by `MapView` (Routes/Record) and `ActivityDetail` (Activities). MapView
-  swallows map `error` events and, after repeated Esri/network tile failures, shows a one-tap
-  "pakai peta standar" chip, so a ridge without signal never crashes or interrupts recording.
+- `src/lib/mapStyle.ts` — the base map. `initialMapStyle(provider)` returns the OpenFreeMap
+  Liberty vector style for the Open Data stack (AWS terrarium DEM) or MapTiler `outdoor-v2`
+  when a key is configured, and `FALLBACK_STYLE` (flat dark) without one. There is a single
+  base layer: `clearLegacyBaseMapStyle()` drops the `tracker3d_base_map_style` key an older
+  build may have left behind, so a stale `satellite` value can never blank the map.
 - `src/lib/mapStyleSanitizer.ts` — neutralises the basemap for cycling/run/walking;
   `sportMode: 'hike'` additionally paints path/footway/track/steps amber (`#D97706`,
   dashed, 2.6 px), keeps peak/camp/spring labels, and turns up hillshade/contours.
-  On Satelit HD every symbol layer with a `text-field` gets white text with a dark halo
-  (`#FFFFFF`, `rgba(13,17,18,0.88)`, 1.5 px) and POI layers stay visible except housenumbers.
   Originals are snapshotted per map so switching sport restores the neutral style (a property
   the style never defined is reset with `null`);
   `resetCleanAllmovaMapStyleSnapshots` clears them after `setStyle`.
@@ -252,10 +242,9 @@ dev server before building, and delete `.next/` before restarting it afterwards.
 - `src/lib/sharePoster.ts` — offscreen MapLibre instance rendered at the export size
   (`1080×1350` feed / `1080×1920` story, `pixelRatio: 1`, `preserveDrawingBuffer`, then
   `map.resize()`) with pitch 50, route-aligned bearing, `applyCleanAllmovaMapStyle`, a
-  charcoal sky/fog and terrain + hillshade. `baseStyle` carries the live Outdoor/Satelit HD
-  choice: the style is resolved with `resolveMapStyle` before the map exists (Esri tiles send
-  `Access-Control-Allow-Origin: *`, so the canvas is not tainted; `copyCanvas` still verifies).
-  The track is validated through
+  charcoal sky/fog and terrain + hillshade. The style comes from `initialMapStyle(provider)`
+  before the map exists; `copyCanvas` still verifies the frame is readable. The track is
+  validated through
   `normalizeRouteCoordinates`, `posterBounds` pads a sub-250 m route, and `fitBounds`
   (`maxZoom` 16, `duration: 0`, `animate: false`) locks the camera before a clamped
   projection pass fits the poster band. Capture waits for `idle` (2.5 s fallback) and draws
@@ -417,7 +406,7 @@ npm run test:snap           # Valhalla deviation guard + elevation-only enrichme
 npm run test:route          # hybrid per-segment routing, smart fallback, 3D distance + Naismith (scripts/route-builder.test.mjs)
 npm run test:duration       # pocket-screen elapsed/moving duration (scripts/recording-duration.test.mjs)
 npm run test:flyover        # progressive video HUD stats + smoothed speed (scripts/flyover-stats.test.mjs)
-npm run test:mapstyle       # Esri Satelit HD style, layer order, label halo, style storage (scripts/map-style.test.mjs)
+npm run test:mapstyle       # single Outdoor base, no style fetch, legacy satellite fallback, road/hike paint (scripts/map-style.test.mjs)
 npm test                    # all of the above
 ```
 
@@ -495,13 +484,12 @@ The product/technical documentation lives in `docs/` and is kept in sync with `m
 
 Recently shipped and stable on `main`:
 
-- **Satelit HD layer (Esri World Imagery)** — `mapStyle.ts` builds the Esri raster base at
-  `maxzoom` 19 with the Liberty roads/labels above it and a retryable 6 s style fetch;
-  `mapStyleSanitizer.ts` paints white labels with a dark halo; `MapLayerSwitcher.tsx` is the
-  shared popover (Routes/Record/Activities) with the "Butuh internet" note and a
-  `tracker3d_base_map_style` memory; `sharePoster.ts` carries `baseStyle` so Poster Peta 3D and
-  the flyover/MP4 export use the same layer. Tile failures are swallowed, with a one-tap return
-  to the standard map. OTA-safe: no `android/` or dependency change. Tests: `npm run test:mapstyle`.
+- **Satelit HD removed (single Outdoor base)** — the Esri World Imagery layer, the
+  `MapLayerSwitcher` popover and the `baseStyle` plumbing in `sharePoster`/`offlineMaps` are
+  gone; `mapStyle.ts` only builds the OpenFreeMap Liberty base (MapTiler Outdoor with a key)
+  and `clearLegacyBaseMapStyle()` drops the old `tracker3d_base_map_style` value so a stored
+  `satellite` choice falls back to Outdoor. OTA-safe: no `android/` or dependency change.
+  Tests: `npm run test:mapstyle`.
 - **Recording duration when the screen is off** — `src/lib/recordingDuration.ts`
   (`computeElapsedSeconds`, `movingSecondsFromTrack`, `resolveRecordingDurations`). The saved
   duration is `Finish - Start - manualPausedMs`, so auto-pause replayed from the native buffer

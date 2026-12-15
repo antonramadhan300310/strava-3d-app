@@ -11,7 +11,7 @@ type Props = {
   /** Present only when the modal is reopened from the map badge. */
   onClose?: () => void;
   isPro?: boolean;
-  /** Opens the Pro paywall when a free account taps the satellite stack. */
+  /** Opens the Pro paywall when a free account taps the MapTiler stack. */
   onRequirePro?: () => void;
 };
 
@@ -83,15 +83,15 @@ export default function MapProviderModal({
             <ProviderCard
               title="Open Data Stack"
               subtitle="Gratis Tanpa Batas"
-              description="AWS 3D Terrain + OpenFreeMap + Satelit HD Esri • Langsung masuk tanpa kuota"
+              description="AWS 3D Terrain + OpenFreeMap • Langsung masuk tanpa kuota"
               icon={<Globe2 size={22} />}
               selected={current === 'opendata'}
               onClick={() => onSelect('opendata')}
             />
             <ProviderCard
               title="MapTiler Pro"
-              subtitle="Hybrid Pro"
-              description="Outdoor v2 + Hybrid + Terrain RGB • Fitur Pro, memerlukan PIN akses"
+              subtitle="Peta Outdoor Pro"
+              description="Outdoor v2 + Terrain RGB • Fitur Pro, memerlukan PIN akses"
               icon={<Lock size={22} />}
               selected={current === 'maptiler'}
               badge={isPro ? undefined : '👑 PRO'}
