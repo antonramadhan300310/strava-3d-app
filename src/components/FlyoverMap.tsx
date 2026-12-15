@@ -10,7 +10,9 @@ import type { MapProvider } from '@/lib/mapProvider';
 import {
   initialMapStyle,
   installTerrain,
+  readBaseMapStyle,
   resolveMapStyle,
+  writeBaseMapStyle,
   type BaseMapStyle,
 } from '@/lib/mapStyle';
 import { applyCleanAllmovaMapStyle } from '@/lib/mapStyleSanitizer';
@@ -108,8 +110,14 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
   const mapRef = useRef<maplibregl.Map | null>(null);
   const providerRef = useRef(provider);
   const activityTypeRef = useRef(activityType);
-  const baseStyleRef = useRef<FlyoverMapStyle>('outdoor');
-  const appliedStyleRef = useRef(`${provider}:outdoor`);
+  const initialBaseStyle = useRef<FlyoverMapStyle>(readBaseMapStyle()).current;
+  const baseStyleRef = useRef<FlyoverMapStyle>(initialBaseStyle);
+  /** Outdoor is what MapLibre starts on, so a saved satellite still gets resolved. */
+  const appliedStyleRef = useRef(
+    initialBaseStyle === 'satellite' && provider === 'opendata'
+      ? `${provider}:outdoor`
+      : `${provider}:${initialBaseStyle}`,
+  );
   const markerRef = useRef<maplibregl.Marker | null>(null);
   const endpointMarkersRef = useRef<maplibregl.Marker[]>([]);
   const bearingRef = useRef<number | null>(null);
@@ -136,7 +144,7 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
     registerOfflineMapProtocol();
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: initialMapStyle(providerRef.current),
+      style: initialMapStyle(providerRef.current, baseStyleRef.current),
       center: [start[0], start[1]],
       zoom: FLYOVER_ZOOM,
       pitch: FLYOVER_PITCH,
@@ -151,6 +159,8 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
     });
     mapRef.current = map;
     map.touchZoomRotate.enableRotation();
+    // Offline satellite/DEM tiles must stay quiet; the flyover still renders.
+    map.on('error', () => undefined);
 
     markerRef.current = new maplibregl.Marker({
       element: createActivityMarkerElement(activityTypeRef.current, { pulse: false }),
@@ -457,6 +467,7 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
         if (!map) return;
         baseStyleRef.current = style;
         appliedStyleRef.current = `${providerRef.current}:${style}`;
+        writeBaseMapStyle(style);
         // `diff: false` forces a full reload so the hillshade and route layers
         // are rebuilt from scratch on top of the new base style.
         void resolveMapStyle(providerRef.current, style).then((resolved) => {

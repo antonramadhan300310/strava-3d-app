@@ -3,6 +3,43 @@ import type { MapProvider } from './mapProvider';
 
 export type BaseMapStyle = 'outdoor' | 'satellite';
 
+export const BASE_MAP_STYLE_STORAGE_KEY = 'tracker3d_base_map_style';
+const BASE_MAP_STYLE_EVENT = 'allmova:base-map-style';
+
+/** UI labels for the layer switcher; `satellite` is the Esri World Imagery base. */
+export const BASE_MAP_STYLE_LABELS: Record<BaseMapStyle, string> = {
+  outdoor: 'Outdoor',
+  satellite: 'Satelit HD',
+};
+
+export function readBaseMapStyle(): BaseMapStyle {
+  if (typeof window === 'undefined') return 'outdoor';
+  try {
+    const value = window.localStorage.getItem(BASE_MAP_STYLE_STORAGE_KEY);
+    return value === 'satellite' || value === 'outdoor' ? value : 'outdoor';
+  } catch {
+    return 'outdoor';
+  }
+}
+
+export function writeBaseMapStyle(style: BaseMapStyle): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(BASE_MAP_STYLE_STORAGE_KEY, style);
+    window.dispatchEvent(new Event(BASE_MAP_STYLE_EVENT));
+  } catch {
+    // Storage can be blocked (private mode); the choice still applies this session.
+  }
+}
+
+/** Notifies every mounted map when the layer choice changes. */
+export function subscribeBaseMapStyle(listener: (style: BaseMapStyle) => void): () => void {
+  if (typeof window === 'undefined') return () => undefined;
+  const handler = () => listener(readBaseMapStyle());
+  window.addEventListener(BASE_MAP_STYLE_EVENT, handler);
+  return () => window.removeEventListener(BASE_MAP_STYLE_EVENT, handler);
+}
+
 const MAPTILER_KEY = process.env.NEXT_PUBLIC_MAPTILER_KEY ?? '';
 export const hasMaptilerKey = MAPTILER_KEY.length > 0;
 
@@ -14,9 +51,14 @@ const MAPTILER_TERRAIN_URL = `https://api.maptiler.com/tiles/terrain-rgb-v2/tile
 
 /** Free vector basemap used by the Open Data stack for Outdoor. */
 const OPEN_DATA_OUTDOOR_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
-const ESRI_WORLD_IMAGERY_TILES =
+export const ESRI_WORLD_IMAGERY_TILES =
   'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
-const ESRI_ATTRIBUTION = 'Esri, Maxar, Earthstar Geographics';
+export const ESRI_ATTRIBUTION = 'Esri, Maxar, Earthstar Geographics';
+/** Esri World Imagery is served up to z19; the raster is overzoomed beyond it. */
+export const SATELLITE_MAX_ZOOM = 19;
+export const ESRI_SATELLITE_SOURCE_ID = 'esri-satellite';
+/** A slow or offline style fetch must not hang the map or the poster export. */
+const HYBRID_STYLE_TIMEOUT_MS = 6000;
 const AWS_TERRAIN_TILES =
   'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
 
@@ -76,14 +118,19 @@ async function buildOpenDataHybridStyle(): Promise<StyleSpecification> {
   if (hybridStyle) return hybridStyle;
   if (!hybridRequest) hybridRequest = fetchOpenDataHybridStyle();
   const style = await hybridRequest;
+  // A failed fetch must not be cached forever: picking Satelit HD again after
+  // the device regains signal has to retry instead of showing a flat map.
+  hybridRequest = null;
   if (!style) return FALLBACK_STYLE;
   hybridStyle = style;
   return style;
 }
 
 async function fetchOpenDataHybridStyle(): Promise<StyleSpecification | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), HYBRID_STYLE_TIMEOUT_MS);
   try {
-    const response = await fetch(OPEN_DATA_OUTDOOR_STYLE);
+    const response = await fetch(OPEN_DATA_OUTDOOR_STYLE, { signal: controller.signal });
     if (!response.ok) return null;
     const liberty = (await response.json()) as LibertyStyle;
     const sources = liberty.sources ?? {};
@@ -102,11 +149,11 @@ async function fetchOpenDataHybridStyle(): Promise<StyleSpecification | null> {
       glyphs: liberty.glyphs,
       sprite: liberty.sprite,
       sources: {
-        'esri-satellite': {
+        [ESRI_SATELLITE_SOURCE_ID]: {
           type: 'raster',
           tiles: [ESRI_WORLD_IMAGERY_TILES],
           tileSize: 256,
-          maxzoom: 18,
+          maxzoom: SATELLITE_MAX_ZOOM,
           attribution: ESRI_ATTRIBUTION,
         },
         ...sources,
@@ -120,7 +167,7 @@ async function fetchOpenDataHybridStyle(): Promise<StyleSpecification | null> {
         {
           id: 'satellite-imagery',
           type: 'raster',
-          source: 'esri-satellite',
+          source: ESRI_SATELLITE_SOURCE_ID,
           paint: { 'raster-opacity': 1 },
         },
         ...overlayLayers,
@@ -128,6 +175,8 @@ async function fetchOpenDataHybridStyle(): Promise<StyleSpecification | null> {
     };
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
