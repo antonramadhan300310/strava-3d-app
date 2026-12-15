@@ -37,6 +37,8 @@ type Props = {
   milestones?: RouteMilestone[];
   onClose: () => void;
   onNotice: (message: string) => void;
+  /** Lets the action menu show a spinner while a render is running. */
+  onRenderingChange?: (rendering: boolean) => void;
 };
 
 export default function FlyoverExportSheet({
@@ -45,6 +47,7 @@ export default function FlyoverExportSheet({
   milestones,
   onClose,
   onNotice,
+  onRenderingChange,
 }: Props) {
   const [stage, setStage] = useState<Stage>('quality');
   const [fps, setFps] = useState<FlyoverExportFps>(30);
@@ -92,11 +95,16 @@ export default function FlyoverExportSheet({
   }, [qualities]);
 
   useEffect(() => {
+    onRenderingChange?.(stage === 'rendering');
+  }, [onRenderingChange, stage]);
+
+  useEffect(() => {
     return () => {
       abortRef.current?.abort();
       void removeTempFile();
+      onRenderingChange?.(false);
     };
-  }, [removeTempFile]);
+  }, [onRenderingChange, removeTempFile]);
 
   const start = useCallback(
     async (quality: FlyoverExportFps) => {

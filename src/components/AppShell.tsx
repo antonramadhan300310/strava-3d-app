@@ -99,6 +99,10 @@ function TrackerApp() {
   const [offlineSheetOpen, setOfflineSheetOpen] = useState(false);
   const [offlineInitialMode, setOfflineInitialMode] = useState<'area' | 'route'>('area');
   const [offlineRoute, setOfflineRoute] = useState<OfflineRouteTarget | null>(null);
+  const [offlineDownload, setOfflineDownload] = useState<{
+    downloading: boolean;
+    percent: number;
+  } | null>(null);
   const consumedFocusRef = useRef(0);
   const mapRef = useRef<MapViewHandle | null>(null);
   const guide = useGuideRoute();
@@ -429,6 +433,7 @@ function TrackerApp() {
           onTrackUpdated={replaceActivity}
           onFollowRoute={followRoute}
           onSaveOfflineRoute={openOfflineRoute}
+          offlineDownload={offlineDownload}
         />
       )}
 
@@ -476,6 +481,7 @@ function TrackerApp() {
           route={offlineRoute}
           initialMode={offlineInitialMode}
           onNotice={setNotice}
+          onDownloadStateChange={setOfflineDownload}
         />
       )}
     </main>
