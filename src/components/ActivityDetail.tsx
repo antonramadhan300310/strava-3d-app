@@ -9,6 +9,7 @@ import {
   EyeOff,
   Footprints,
   Gauge,
+  Layers,
   Loader2,
   Lock,
   Mountain,
@@ -24,7 +25,7 @@ import {
   Wand2,
   Zap,
 } from 'lucide-react';
-import FlyoverMap, { type FlyoverMapHandle } from '@/components/FlyoverMap';
+import FlyoverMap, { type FlyoverMapHandle, type FlyoverMapStyle } from '@/components/FlyoverMap';
 import ElevationChart from '@/components/ElevationChart';
 import FlyoverExportSheet from '@/components/FlyoverExportSheet';
 import ShareActivitySheet from '@/components/ShareActivitySheet';
@@ -119,6 +120,7 @@ export default function ActivityDetail({
   const [shareActivityOpen, setShareActivityOpen] = useState(false);
   const [paywallOpen, setPaywallOpen] = useState(false);
   const [paywallReason, setPaywallReason] = useState<string | undefined>(undefined);
+  const [mapStyle, setMapStyle] = useState<FlyoverMapStyle>('outdoor');
   const [snapping, setSnapping] = useState(false);
   const [introPending, setIntroPending] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -132,10 +134,16 @@ export default function ActivityDetail({
     setPaywallOpen(true);
   }, []);
 
-  // A downgraded account must not stay on a locked sub-tab.
+  // A downgraded account must not stay on a locked sub-tab or satellite style.
   useEffect(() => {
     if (!isPro && detailTab !== 'summary') setDetailTab('summary');
   }, [isPro, detailTab]);
+
+  useEffect(() => {
+    if (isPro || mapStyle !== 'satellite') return;
+    mapRef.current?.setMapStyle('outdoor');
+    setMapStyle('outdoor');
+  }, [isPro, mapStyle]);
 
   useEffect(() => {
     if (!isPro && exportOpen) setExportOpen(false);
@@ -256,6 +264,16 @@ export default function ActivityDetail({
     }
     void handlePlayToggle();
   }, [isPro, requirePro, handlePlayToggle]);
+
+  const toggleMapStyle = useCallback(() => {
+    const next: FlyoverMapStyle = mapStyle === 'outdoor' ? 'satellite' : 'outdoor';
+    if (next === 'satellite' && !isPro) {
+      requirePro('Peta satelit HD khusus Pro.');
+      return;
+    }
+    mapRef.current?.setMapStyle(next);
+    setMapStyle(next);
+  }, [mapStyle, isPro, requirePro]);
 
   /** Re-snaps an old recording to the road network and saves it back. */
   const snapToRoad = useCallback(async () => {
@@ -452,6 +470,16 @@ export default function ActivityDetail({
             )}
           </button>
         )}
+        <button
+          type="button"
+          onClick={toggleMapStyle}
+          aria-label={
+            mapStyle === 'outdoor' ? 'Ganti ke gaya satelit' : 'Ganti ke gaya outdoor'
+          }
+          className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-[#151B1D]/85 text-slate-100 shadow-xl backdrop-blur active:scale-95"
+        >
+          <Layers size={18} />
+        </button>
         {!activity.isPlannedRoute && (
           <button
             type="button"

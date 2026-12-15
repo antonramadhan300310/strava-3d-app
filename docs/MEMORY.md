@@ -37,12 +37,15 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
    elevation deadband **2.5 m**.
 7. **Batas wajar Estimasi Power 0–1500 W** — `powerAndEffort.ts` meng-clamp daya segmen ke
    `[0, 1500]`, melewati segmen dengan gap > 30 s atau kecepatan di luar 0.5–25 m/s.
-8. **Satu layer dasar (opsi Satelit HD dicabut)** — `src/lib/mapStyle.ts` hanya membangun gaya
-   **OpenFreeMap Liberty** (atau `outdoor-v2` MapTiler bila key tersedia) lewat
-   `initialMapStyle(provider)`; tidak ada lagi gaya citra yang di-fetch, `MapLayerSwitcher.tsx`
-   dan parameter `baseStyle` di `sharePoster.ts`/`offlineMaps.ts` sudah dihapus. Pilihan layer
-   lama di `localStorage` (`tracker3d_base_map_style`) dibersihkan oleh `clearLegacyBaseMapStyle()`
-   sehingga nilai `satellite` dari build sebelumnya otomatis jatuh ke Outdoor tanpa layar kosong.
+8. **Opsi Satelit dipulihkan (konfigurasi pra-Satelit HD)** — `src/lib/mapStyle.ts` kembali punya
+   `BaseMapStyle = 'outdoor' | 'satellite'`, `initialMapStyle(provider, base)` dan
+   `resolveMapStyle(provider, base)`. Varian satelit stack Open Data = citra **Esri World Imagery**
+   (`.../World_Imagery/MapServer/tile/{z}/{y}/{x}`, 256 px, `maxzoom` 18, © Esri, Maxar, Earthstar
+   Geographics) dengan layer `line`/`symbol` Liberty ditumpuk transparan; MapTiler memakai
+   `hybrid` untuk satelit. Tombol `Layers` ("Gaya Satelit") ada di `MapView` (Routes/Record) dan
+   `ActivityDetail` (Activities, khusus Pro), dan `FlyoverMap.setMapStyle` membuat flyover/Video
+   Export ikut berganti. Poster Peta 3D tetap merender Outdoor seperti sebelum rework. Popover
+   `MapLayerSwitcher`, persistensi layer, dan plumbing `baseStyle` tidak dikembalikan.
    OTA-safe: tanpa perubahan `android/` dan tanpa dependency baru. Tes: `npm run test:mapstyle`.
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting

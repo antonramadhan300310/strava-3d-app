@@ -7,7 +7,12 @@ import { applySky } from '@/lib/mapSky';
 import { createActivityMarkerElement } from '@/lib/activityMarker';
 import type { ActivityType } from '@/lib/valhalla';
 import type { MapProvider } from '@/lib/mapProvider';
-import { initialMapStyle, installTerrain } from '@/lib/mapStyle';
+import {
+  initialMapStyle,
+  installTerrain,
+  resolveMapStyle,
+  type BaseMapStyle,
+} from '@/lib/mapStyle';
 import { applyCleanAllmovaMapStyle } from '@/lib/mapStyleSanitizer';
 import { offlineRequestTransform, registerOfflineMapProtocol } from '@/lib/offlineMaps';
 import { drawRouteEndpointBadge, updateRouteEndpointMarkers } from '@/lib/routeEndpoints';
@@ -24,6 +29,8 @@ import {
   type FlyoverFrameCapture,
 } from '@/lib/flyoverExporter';
 import 'maplibre-gl/dist/maplibre-gl.css';
+
+export type FlyoverMapStyle = BaseMapStyle;
 
 const TERRAIN_SOURCE_ID = 'flyover-terrain';
 const HILLSHADE_LAYER_ID = 'flyover-hillshade';
@@ -83,6 +90,8 @@ export type FlyoverMapHandle = {
    * and returns the frame plus the marker position for the MP4 exporter.
    */
   captureProgressFrame: (progress: number) => Promise<FlyoverFrameCapture | null>;
+  /** Swaps the base map between Outdoor Terrain and Satellite Hybrid. */
+  setMapStyle: (style: FlyoverMapStyle) => void;
 };
 
 type Props = {
@@ -99,7 +108,8 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
   const mapRef = useRef<maplibregl.Map | null>(null);
   const providerRef = useRef(provider);
   const activityTypeRef = useRef(activityType);
-  const appliedProviderRef = useRef(provider);
+  const baseStyleRef = useRef<FlyoverMapStyle>('outdoor');
+  const appliedStyleRef = useRef(`${provider}:outdoor`);
   const markerRef = useRef<maplibregl.Marker | null>(null);
   const endpointMarkersRef = useRef<maplibregl.Marker[]>([]);
   const bearingRef = useRef<number | null>(null);
@@ -154,7 +164,9 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
     // setStyle() (or a late style load) drops custom sources, so they are rebuilt.
     const onStyleLoad = () => {
       applySky(map);
-      applyCleanAllmovaMapStyle(map);
+      applyCleanAllmovaMapStyle(map, {
+        isSatellite: baseStyleRef.current === 'satellite',
+      });
       installTerrain(map, providerRef.current, {
         source: TERRAIN_SOURCE_ID,
         hillshade: HILLSHADE_LAYER_ID,
@@ -440,18 +452,39 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
           markerY: height > 0 ? clamp(point.y / height, 0, 1) : 0.5,
         };
       },
+      setMapStyle: (style) => {
+        const map = mapRef.current;
+        if (!map) return;
+        baseStyleRef.current = style;
+        appliedStyleRef.current = `${providerRef.current}:${style}`;
+        // `diff: false` forces a full reload so the hillshade and route layers
+        // are rebuilt from scratch on top of the new base style.
+        void resolveMapStyle(providerRef.current, style).then((resolved) => {
+          if (mapRef.current !== map) return;
+          map.setStyle(resolved, { diff: false });
+        });
+      },
     }),
     [],
   );
 
-  // A provider swap (from the map badge) must rebuild the base style.
+  // A provider swap (from the map badge) must rebuild the current base style.
   useEffect(() => {
-    if (appliedProviderRef.current === provider) return;
-    appliedProviderRef.current = provider;
+    const key = `${provider}:${baseStyleRef.current}`;
+    if (appliedStyleRef.current === key) return;
+    appliedStyleRef.current = key;
 
     const map = mapRef.current;
     if (!map) return;
-    map.setStyle(initialMapStyle(provider), { diff: false });
+
+    let cancelled = false;
+    void resolveMapStyle(provider, baseStyleRef.current).then((style) => {
+      if (cancelled || mapRef.current !== map) return;
+      map.setStyle(style, { diff: false });
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [provider]);
 
   // MapLibre's stylesheet forces `position: relative` on this element, so the

@@ -1,30 +1,22 @@
 import type { Map as MapLibreMap, StyleSpecification } from 'maplibre-gl';
 import type { MapProvider } from './mapProvider';
 
-export const BASE_MAP_STYLE_STORAGE_KEY = 'tracker3d_base_map_style';
-
-/**
- * Older builds offered a second base layer and stored the choice under this
- * key. That layer no longer exists, so a stale value is dropped and the map
- * always starts on Outdoor instead of resolving a style the app does not build.
- */
-export function clearLegacyBaseMapStyle(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.removeItem(BASE_MAP_STYLE_STORAGE_KEY);
-  } catch {
-    // Storage can be blocked (private mode); Outdoor is the only style anyway.
-  }
-}
+export type BaseMapStyle = 'outdoor' | 'satellite';
 
 const MAPTILER_KEY = process.env.NEXT_PUBLIC_MAPTILER_KEY ?? '';
 export const hasMaptilerKey = MAPTILER_KEY.length > 0;
 
-const MAPTILER_OUTDOOR_STYLE = `https://api.maptiler.com/maps/outdoor-v2/style.json?key=${MAPTILER_KEY}`;
+const MAPTILER_STYLE_URLS: Record<BaseMapStyle, string> = {
+  outdoor: `https://api.maptiler.com/maps/outdoor-v2/style.json?key=${MAPTILER_KEY}`,
+  satellite: `https://api.maptiler.com/maps/hybrid/style.json?key=${MAPTILER_KEY}`,
+};
 const MAPTILER_TERRAIN_URL = `https://api.maptiler.com/tiles/terrain-rgb-v2/tiles.json?key=${MAPTILER_KEY}`;
 
-/** Free vector basemap used by the Open Data stack. */
+/** Free vector basemap used by the Open Data stack for Outdoor. */
 const OPEN_DATA_OUTDOOR_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+const ESRI_WORLD_IMAGERY_TILES =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+const ESRI_ATTRIBUTION = 'Esri, Maxar, Earthstar Geographics';
 const AWS_TERRAIN_TILES =
   'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
 
@@ -43,14 +35,100 @@ export const FALLBACK_STYLE: StyleSpecification = {
 /**
  * Style handed to `new maplibregl.Map()` / `setStyle()`.
  *
- * The Open Data stack renders the OpenFreeMap vector map; MapTiler swaps in its
- * Outdoor style and falls back to a flat dark background without a key.
+ * The Open Data satellite hybrid is assembled from a fetched style, so it is
+ * resolved asynchronously by `resolveMapStyle`; the initial style only ever
+ * needs to be the synchronous Outdoor variant.
  */
-export function initialMapStyle(provider: MapProvider): string | StyleSpecification {
+export function initialMapStyle(
+  provider: MapProvider,
+  base: BaseMapStyle = 'outdoor',
+): string | StyleSpecification {
   if (provider === 'maptiler') {
-    return hasMaptilerKey ? MAPTILER_OUTDOOR_STYLE : FALLBACK_STYLE;
+    return hasMaptilerKey ? MAPTILER_STYLE_URLS[base] : FALLBACK_STYLE;
   }
+  // Satellite is fetched lazily by `resolveMapStyle`; start on Outdoor.
   return OPEN_DATA_OUTDOOR_STYLE;
+}
+
+export async function resolveMapStyle(
+  provider: MapProvider,
+  base: BaseMapStyle,
+): Promise<string | StyleSpecification> {
+  if (provider === 'maptiler') {
+    return hasMaptilerKey ? MAPTILER_STYLE_URLS[base] : FALLBACK_STYLE;
+  }
+  if (base === 'outdoor') return OPEN_DATA_OUTDOOR_STYLE;
+  return buildOpenDataHybridStyle();
+}
+
+type LibertyStyle = {
+  glyphs?: StyleSpecification['glyphs'];
+  sprite?: StyleSpecification['sprite'];
+  sources?: StyleSpecification['sources'];
+  layers?: StyleSpecification['layers'];
+};
+
+let hybridStyle: StyleSpecification | null = null;
+let hybridRequest: Promise<StyleSpecification | null> | null = null;
+
+/** Esri imagery with OpenFreeMap roads/labels stacked transparently on top. */
+async function buildOpenDataHybridStyle(): Promise<StyleSpecification> {
+  if (hybridStyle) return hybridStyle;
+  if (!hybridRequest) hybridRequest = fetchOpenDataHybridStyle();
+  const style = await hybridRequest;
+  if (!style) return FALLBACK_STYLE;
+  hybridStyle = style;
+  return style;
+}
+
+async function fetchOpenDataHybridStyle(): Promise<StyleSpecification | null> {
+  try {
+    const response = await fetch(OPEN_DATA_OUTDOOR_STYLE);
+    if (!response.ok) return null;
+    const liberty = (await response.json()) as LibertyStyle;
+    const sources = liberty.sources ?? {};
+
+    // Only roads (line) and place/road labels (symbol) are kept, so the
+    // satellite photo stays visible underneath instead of being covered by
+    // the vector style's landuse/water fills.
+    const overlayLayers = (liberty.layers ?? []).filter((layer) => {
+      if (layer.type !== 'line' && layer.type !== 'symbol') return false;
+      if (!('source' in layer) || typeof layer.source !== 'string') return true;
+      return Boolean(sources[layer.source]);
+    });
+
+    return {
+      version: 8,
+      glyphs: liberty.glyphs,
+      sprite: liberty.sprite,
+      sources: {
+        'esri-satellite': {
+          type: 'raster',
+          tiles: [ESRI_WORLD_IMAGERY_TILES],
+          tileSize: 256,
+          maxzoom: 18,
+          attribution: ESRI_ATTRIBUTION,
+        },
+        ...sources,
+      },
+      layers: [
+        {
+          id: 'satellite-background',
+          type: 'background',
+          paint: { 'background-color': '#0D1112' },
+        },
+        {
+          id: 'satellite-imagery',
+          type: 'raster',
+          source: 'esri-satellite',
+          paint: { 'raster-opacity': 1 },
+        },
+        ...overlayLayers,
+      ],
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**

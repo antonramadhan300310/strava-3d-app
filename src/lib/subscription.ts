@@ -308,6 +308,10 @@ export const PRO_BENEFITS: { title: string; detail: string }[] = [
     title: 'Training Log & Target Tak Terbatas',
     detail: 'Pantau konsistensi latihan dan target mingguan tanpa batas.',
   },
+  {
+    title: 'Peta Satelit HD',
+    detail: 'Gaya peta MapTiler resolusi tinggi untuk flyover.',
+  },
 ];
 
 export type ProPlan = {
