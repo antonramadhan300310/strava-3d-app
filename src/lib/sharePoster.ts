@@ -1,6 +1,6 @@
 import maplibregl, { type SkySpecification } from 'maplibre-gl';
 import { applyCleanAllmovaMapStyle } from './mapStyleSanitizer';
-import { initialMapStyle, installTerrain } from './mapStyle';
+import { installTerrain, resolveMapStyle, type BaseMapStyle } from './mapStyle';
 import type { MapProvider } from './mapProvider';
 import type { LngLatEle } from './polyline';
 import { isValidRouteCoordinates, normalizeRouteCoordinates } from './routeCoordinates';
@@ -48,6 +48,8 @@ export type SharePosterMapInput = {
   coordinates: LngLatEle[];
   size: ShareSizeKey;
   provider: MapProvider;
+  /** Carries the user's live layer choice (Outdoor / Satelit HD) into the poster. */
+  baseStyle?: BaseMapStyle;
 };
 
 /**
@@ -60,8 +62,18 @@ export async function captureSharePosterMap({
   coordinates,
   size,
   provider,
+  baseStyle = 'outdoor',
 }: SharePosterMapInput): Promise<HTMLCanvasElement | null> {
   if (typeof document === 'undefined') return null;
+
+  // Satelit HD is assembled from a fetched overlay style, so resolve it before
+  // the map exists: an offline failure returns null and the flat poster wins.
+  let style: Awaited<ReturnType<typeof resolveMapStyle>>;
+  try {
+    style = await resolveMapStyle(provider, baseStyle);
+  } catch {
+    return null;
+  }
 
   // Stored polylines are not always `[lng, lat]`; reuse the single parser that
   // also swaps a latitude-first row and drops out-of-range points, but never
@@ -97,7 +109,7 @@ export async function captureSharePosterMap({
 
   const map = new maplibregl.Map({
     container,
-    style: initialMapStyle(provider),
+    style,
     center: bounds.getCenter(),
     zoom: 12,
     pitch: POSTER_PITCH,
@@ -117,7 +129,7 @@ export async function captureSharePosterMap({
   const onStyleLoad = () => {
     styleReady = true;
     map.resize();
-    applyCleanAllmovaMapStyle(map, { isSatellite: false });
+    applyCleanAllmovaMapStyle(map, { isSatellite: baseStyle === 'satellite' });
     applyPosterSky(map);
     installTerrain(map, provider, {
       source: TERRAIN_SOURCE_ID,

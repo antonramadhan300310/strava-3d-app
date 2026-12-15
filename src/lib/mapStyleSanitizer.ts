@@ -26,6 +26,10 @@ const HIKE_HILLSHADE_EXAGGERATION = 0.6;
 /** Satellite keeps the imagery readable, so roads become thin translucent traces. */
 const SATELLITE_CORE = 'rgba(255, 255, 255, 0.28)';
 const SATELLITE_CASING = 'rgba(13, 17, 18, 0.35)';
+/** White labels with a dark halo stay legible over bright and dark imagery. */
+const SATELLITE_TEXT_COLOR = '#FFFFFF';
+const SATELLITE_TEXT_HALO = 'rgba(13, 17, 18, 0.88)';
+const SATELLITE_TEXT_HALO_WIDTH = 1.5;
 
 const ROAD_TOKENS = [
   'road',
@@ -134,17 +138,17 @@ function restoreSnapshots(map: MapLibreMap): void {
 
   for (const [layerId, snapshot] of Array.from(snapshots.entries())) {
     for (const [key, value] of Array.from(Object.entries(snapshot.paint))) {
-      if (value === undefined || value === null) continue;
+      // `null` removes the override, so a property the style never defined
+      // falls back to its default instead of keeping the satellite colour.
       try {
-        map.setPaintProperty(layerId, key as PaintKey, value as never);
+        map.setPaintProperty(layerId, key as PaintKey, (value ?? null) as never);
       } catch {
         // The layer disappeared while the style was being swapped.
       }
     }
     for (const [key, value] of Array.from(Object.entries(snapshot.layout))) {
-      if (value === undefined || value === null) continue;
       try {
-        map.setLayoutProperty(layerId, key as LayoutKey, value as never);
+        map.setLayoutProperty(layerId, key as LayoutKey, (value ?? null) as never);
       } catch {
         // The layer disappeared while the style was being swapped.
       }
@@ -236,6 +240,26 @@ function styleHikeTrail(map: MapLibreMap, layerId: string): void {
   setPaint(map, layerId, 'line-dasharray', HIKE_TRAIL_DASH);
 }
 
+/**
+ * Road/place/peak names have to survive the imagery underneath: white type
+ * with a dark halo reads on both a bright desert and a dark forest.
+ */
+function styleSatelliteLabel(map: MapLibreMap, layerId: string): void {
+  setPaint(map, layerId, 'text-color', SATELLITE_TEXT_COLOR);
+  setPaint(map, layerId, 'text-halo-color', SATELLITE_TEXT_HALO);
+  setPaint(map, layerId, 'text-halo-width', SATELLITE_TEXT_HALO_WIDTH);
+  setPaint(map, layerId, 'text-halo-blur', 0.35);
+}
+
+function hasTextField(map: MapLibreMap, layerId: string): boolean {
+  try {
+    const field = map.getLayoutProperty(layerId, 'text-field');
+    return field !== undefined && field !== null;
+  } catch {
+    return false;
+  }
+}
+
 function styleHikeRelief(map: MapLibreMap, layers: LayerSpecification[]): void {
   for (const layer of layers) {
     if (isAppLayer(layer.id)) continue;
@@ -288,12 +312,30 @@ export function applyCleanAllmovaMapStyle(
 
     if (isCommercialPoi(layer)) {
       const keepForHike = hike && isNaturalFeature(haystack);
+      // Satelit HD keeps shop/peak pins so places stay findable; housenumbers
+      // would only clutter the photo.
+      const keepForSatellite = isSatellite && !haystack.includes('housenumber');
       try {
-        setLayout(map, layer.id, 'visibility', keepForHike ? 'visible' : 'none');
+        setLayout(map, layer.id, 'visibility', keepForHike || keepForSatellite ? 'visible' : 'none');
       } catch {
         // The layer may disappear during a style swap.
       }
+      if (keepForSatellite && hasTextField(map, layer.id)) {
+        try {
+          styleSatelliteLabel(map, layer.id);
+        } catch {
+          // A single unsupported paint property must not abort the whole pass.
+        }
+      }
       continue;
+    }
+
+    if (isSatellite && layer.type === 'symbol' && hasTextField(map, layer.id)) {
+      try {
+        styleSatelliteLabel(map, layer.id);
+      } catch {
+        // A single unsupported paint property must not abort the whole pass.
+      }
     }
 
     if (layer.type === 'line' && hike && isHikePathLayer(haystack)) {

@@ -2,7 +2,7 @@
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
-import { Layers, LocateFixed, Mountain, Square, Download, WifiOff } from 'lucide-react';
+import { LocateFixed, Mountain, Square, Download, WifiOff } from 'lucide-react';
 import { toLngLatEle, type LngLat, type LngLatEle } from '@/lib/polyline';
 import { gpsBadgeText, gpsQuality, type GpsQuality } from '@/lib/metrics';
 import { applySky } from '@/lib/mapSky';
@@ -13,12 +13,17 @@ import { registerOfflineMapProtocol, offlineRequestTransform } from '@/lib/offli
 import { hasOfflineRegions } from '@/lib/offlineMapStorage';
 import type { Bounds } from '@/lib/tileMath';
 import {
+  ESRI_SATELLITE_SOURCE_ID,
   hasMaptilerKey,
   initialMapStyle,
   installTerrain,
+  readBaseMapStyle,
   resolveMapStyle,
+  subscribeBaseMapStyle,
+  writeBaseMapStyle,
   type BaseMapStyle,
 } from '@/lib/mapStyle';
+import MapLayerSwitcher from '@/components/MapLayerSwitcher';
 import {
   HEATMAP_CASING_LAYER_ID,
   HEATMAP_CORE_LAYER_ID,
@@ -59,6 +64,8 @@ const DEFAULT_CENTER: [number, number] = [107.6191, -6.9175];
 const DEFAULT_ZOOM = 13;
 const PITCH_3D = 60;
 const FOLLOW_ZOOM = 16.5;
+/** Satellite tile failures tolerated before the quiet "switch back" chip shows. */
+const SATELLITE_FAILURE_THRESHOLD = 6;
 
 /** Web Mercator metres-per-pixel, used to size the accuracy halo in screen space. */
 function metersToPixels(meters: number, latitude: number, zoom: number): number {
@@ -206,6 +213,9 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
   const [autoFollow, setAutoFollow] = useState(followEnabled);
   const [offline, setOffline] = useState(false);
   const [hasSavedOffline, setHasSavedOffline] = useState(false);
+  /** Set after repeated Esri tile failures so the user gets a one-tap way back. */
+  const [satelliteTilesFailed, setSatelliteTilesFailed] = useState(false);
+  const satelliteFailuresRef = useRef(0);
   /** Provider+style currently handed to MapLibre, to avoid reloading on mount. */
   const appliedStyleRef = useRef(`${provider}:outdoor`);
 
@@ -252,7 +262,7 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
     registerOfflineMapProtocol();
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: initialMapStyle(providerRef.current),
+      style: initialMapStyle(providerRef.current, mapStyleRef.current),
       center: DEFAULT_CENTER,
       zoom: DEFAULT_ZOOM,
       pitch: PITCH_3D,
@@ -413,6 +423,56 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
       haloRef.current = null;
       map.remove();
       mapRef.current = null;
+    };
+  }, []);
+
+  // Restores the last layer choice after mount (SSR markup is always Outdoor),
+  // and follows a change made from another screen (e.g. the Activities flyover).
+  useEffect(() => {
+    const apply = (next: BaseMapStyle) => {
+      if (next === mapStyleRef.current) return;
+      mapStyleRef.current = next;
+      setMapStyle(next);
+    };
+
+    apply(readBaseMapStyle());
+    return subscribeBaseMapStyle(apply);
+  }, []);
+
+  // Tile failures are expected on a ridge with no signal: swallow them so the
+  // map never throws, and offer a one-tap return to the standard basemap once
+  // the satellite raster keeps failing.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const onError = (event: maplibregl.MapEventType['error']) => {
+      const error = event.error as { message?: string; url?: string } | null | undefined;
+      const detail = `${error?.message ?? ''} ${error?.url ?? ''}`.toLowerCase();
+      // A 4xx/5xx carries the tile URL; a dead connection only says "failed to
+      // fetch", which on Satelit HD means the imagery (and DEM) are missing.
+      const fromEsri = detail.includes('arcgisonline');
+      const networkDown = /failed to fetch|networkerror|load failed|err_internet_disconnected/.test(
+        detail,
+      );
+      if (!fromEsri && !networkDown) return;
+      satelliteFailuresRef.current += 1;
+      if (satelliteFailuresRef.current >= SATELLITE_FAILURE_THRESHOLD) {
+        setSatelliteTilesFailed(true);
+      }
+    };
+
+    const onSourceData = (event: maplibregl.MapSourceDataEvent) => {
+      if (event.sourceId !== ESRI_SATELLITE_SOURCE_ID || !event.isSourceLoaded) return;
+      satelliteFailuresRef.current = 0;
+      setSatelliteTilesFailed(false);
+    };
+
+    map.on('error', onError);
+    map.on('sourcedata', onSourceData);
+    return () => {
+      map.off('error', onError);
+      map.off('sourcedata', onSourceData);
     };
   }, []);
 
@@ -622,9 +682,16 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
     setIs3D(next);
   }, [is3D]);
 
-  const toggleStyle = useCallback(() => {
-    setMapStyle((current) => (current === 'outdoor' ? 'satellite' : 'outdoor'));
+  const changeMapStyle = useCallback((next: BaseMapStyle) => {
+    satelliteFailuresRef.current = 0;
+    setSatelliteTilesFailed(false);
+    writeBaseMapStyle(next);
+    setMapStyle(next);
   }, []);
+
+  const toggleStyle = useCallback(() => {
+    changeMapStyle(mapStyleRef.current === 'outdoor' ? 'satellite' : 'outdoor');
+  }, [changeMapStyle]);
 
   const flyTo = useCallback((center: LngLat, zoom = 16, duration = 1200) => {
     mapRef.current?.flyTo({ center, zoom, duration });
@@ -759,6 +826,16 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
             NEXT_PUBLIC_MAPTILER_KEY belum diatur — peta dasar tidak dapat dimuat.
           </p>
         )}
+        {satelliteTilesFailed && mapStyle === 'satellite' && (
+          <button
+            type="button"
+            onClick={() => changeMapStyle('outdoor')}
+            className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-amber-300/40 bg-amber-400/95 px-3 py-1.5 text-[11px] font-bold text-[#0D1112] shadow-lg active:scale-95"
+          >
+            <WifiOff size={13} />
+            Satelit tidak tersedia — pakai peta standar
+          </button>
+        )}
         {showGpsStatus && (
           <p
             className={`flex items-center gap-2 rounded-full px-4 py-1.5 text-xs font-semibold shadow-lg ${
@@ -812,12 +889,7 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
         <FloatingButton label={is3D ? 'Tampilan 2D' : 'Tampilan 3D'} onClick={toggleDimension}>
           {is3D ? <Square size={20} /> : <Mountain size={20} />}
         </FloatingButton>
-        <FloatingButton
-          label={mapStyle === 'outdoor' ? 'Gaya Satelit' : 'Gaya Outdoor'}
-          onClick={toggleStyle}
-        >
-          <Layers size={20} />
-        </FloatingButton>
+        <MapLayerSwitcher value={mapStyle} onChange={changeMapStyle} />
         <FloatingButton label="Lokasi Saya" onClick={locate} busy={locating}>
           <LocateFixed size={20} />
         </FloatingButton>

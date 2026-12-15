@@ -9,7 +9,6 @@ import {
   EyeOff,
   Footprints,
   Gauge,
-  Layers,
   Loader2,
   Lock,
   Mountain,
@@ -26,6 +25,7 @@ import {
   Zap,
 } from 'lucide-react';
 import FlyoverMap, { type FlyoverMapHandle, type FlyoverMapStyle } from '@/components/FlyoverMap';
+import MapLayerSwitcher from '@/components/MapLayerSwitcher';
 import ElevationChart from '@/components/ElevationChart';
 import FlyoverExportSheet from '@/components/FlyoverExportSheet';
 import ShareActivitySheet from '@/components/ShareActivitySheet';
@@ -72,6 +72,7 @@ import {
   type ActivityWeather,
 } from '@/lib/weatherService';
 import type { MapProvider } from '@/lib/mapProvider';
+import { readBaseMapStyle, subscribeBaseMapStyle, writeBaseMapStyle } from '@/lib/mapStyle';
 
 const ACTIVITY_ICONS: Record<ActivityType, React.ReactNode> = {
   cycling: <Bike size={18} />,
@@ -120,7 +121,8 @@ export default function ActivityDetail({
   const [shareActivityOpen, setShareActivityOpen] = useState(false);
   const [paywallOpen, setPaywallOpen] = useState(false);
   const [paywallReason, setPaywallReason] = useState<string | undefined>(undefined);
-  const [mapStyle, setMapStyle] = useState<FlyoverMapStyle>('outdoor');
+  const [mapStyle, setMapStyle] = useState<FlyoverMapStyle>(() => readBaseMapStyle());
+  const mapStyleRef = useRef<FlyoverMapStyle>(mapStyle);
   const [snapping, setSnapping] = useState(false);
   const [introPending, setIntroPending] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -134,16 +136,20 @@ export default function ActivityDetail({
     setPaywallOpen(true);
   }, []);
 
-  // A downgraded account must not stay on a locked sub-tab or satellite style.
+  // A downgraded account must not stay on a locked sub-tab.
   useEffect(() => {
     if (!isPro && detailTab !== 'summary') setDetailTab('summary');
   }, [isPro, detailTab]);
 
+  // The layer choice is shared with the main map (and remembered next launch).
   useEffect(() => {
-    if (isPro || mapStyle !== 'satellite') return;
-    mapRef.current?.setMapStyle('outdoor');
-    setMapStyle('outdoor');
-  }, [isPro, mapStyle]);
+    return subscribeBaseMapStyle((next) => {
+      if (next === mapStyleRef.current) return;
+      mapStyleRef.current = next;
+      mapRef.current?.setMapStyle(next);
+      setMapStyle(next);
+    });
+  }, []);
 
   useEffect(() => {
     if (!isPro && exportOpen) setExportOpen(false);
@@ -265,15 +271,12 @@ export default function ActivityDetail({
     void handlePlayToggle();
   }, [isPro, requirePro, handlePlayToggle]);
 
-  const toggleMapStyle = useCallback(() => {
-    const next: FlyoverMapStyle = mapStyle === 'outdoor' ? 'satellite' : 'outdoor';
-    if (next === 'satellite' && !isPro) {
-      requirePro('Peta satelit HD khusus Pro.');
-      return;
-    }
+  const changeMapStyle = useCallback((next: FlyoverMapStyle) => {
+    mapStyleRef.current = next;
+    writeBaseMapStyle(next);
     mapRef.current?.setMapStyle(next);
     setMapStyle(next);
-  }, [mapStyle, isPro, requirePro]);
+  }, []);
 
   /** Re-snaps an old recording to the road network and saves it back. */
   const snapToRoad = useCallback(async () => {
@@ -470,16 +473,12 @@ export default function ActivityDetail({
             )}
           </button>
         )}
-        <button
-          type="button"
-          onClick={toggleMapStyle}
-          aria-label={
-            mapStyle === 'outdoor' ? 'Ganti ke gaya satelit' : 'Ganti ke gaya outdoor'
-          }
-          className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-[#151B1D]/85 text-slate-100 shadow-xl backdrop-blur active:scale-95"
-        >
-          <Layers size={18} />
-        </button>
+        <MapLayerSwitcher
+          value={mapStyle}
+          onChange={changeMapStyle}
+          iconSize={18}
+          triggerClassName="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-[#151B1D]/85 text-slate-100 shadow-xl backdrop-blur active:scale-95"
+        />
         {!activity.isPlannedRoute && (
           <button
             type="button"
