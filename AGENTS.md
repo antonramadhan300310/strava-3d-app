@@ -238,6 +238,18 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   `ActivityDetail` (Activities) has the same button and gates satellite behind Pro.
   `FlyoverMap` exposes `setMapStyle` so the flyover and the MP4 export follow the choice. The
   choice is component state, not persisted (no `localStorage` key).
+- `src/components/FlyoverQuickActions.tsx` — the ActivityDetail/3D Flyover action cluster. One
+  circular **More actions** FAB replaces the old `Simpan Peta Offline Rute Ini` and
+  `Export MP4 (Beta)` pills; tapping it opens a dark-glass popover (right-aligned, `z-50` above
+  the Ringkasan card) with **Export Video (MP4)** and **Simpan Peta Offline**, and it closes on
+  select, re-tap, outside `pointerdown` or Escape. The circular row (FAB, `Layer`, `Rapikan`,
+  `Ikuti Rute`) is horizontal at `top: safe-area + 9.25rem`, so it can never reach the summary
+  card; that card's scroll area is capped with
+  `min(46vh, calc(100dvh - safeTop - safeBottom - 24rem))` to keep an 8 px gap on every phone
+  height. The FAB shows a spinner plus a compact `Mengunduh peta N%` / `Merender video…` chip
+  (chip hidden below 360 px) fed by `OfflineMapSheet.onDownloadStateChange` and
+  `FlyoverExportSheet.onRenderingChange`; the popover marks the corridor **Tersimpan** by
+  matching `loadOfflineRegions()`.
 - `src/lib/mapStyleSanitizer.ts` — neutralises the basemap for cycling/run/walking;
   `sportMode: 'hike'` additionally paints path/footway/track/steps amber (`#D97706`,
   dashed, 2.6 px), keeps peak/camp/spring labels, and turns up hillshade/contours.
@@ -259,7 +271,7 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   (`offline-maps/{regionId}/...` + `regions.json`) and falls back to IndexedDB on web/old APKs.
   The sheet is a `createPortal` at `z-[9999]`; the map chip stays visible for FREE with a PRO
   badge and the download action opens the paywall. Entry points: map chip, guide-route chip,
-  and `ActivityDetail` ("Simpan Peta Offline Rute Ini"). Tests: `npm run test:offline`.
+  and the `ActivityDetail` action menu ("Simpan Peta Offline"). Tests: `npm run test:offline`.
 - `src/lib/shareCard.ts` — HTML5 Canvas renderer for the share images. `SHARE_SIZES` holds the
   `feed` (1080×1350) and `story` (1080×1920) presets that drive both preview and export, and
   two modes: `poster` (3D map frame + vignettes, stats, elevation chart) and `sticker`
@@ -519,6 +531,12 @@ The product/technical documentation lives in `docs/` and is kept in sync with `m
 
 Recently shipped and stable on `main`:
 
+- **Unified flyover action FAB** — the `Simpan Peta Offline Rute Ini` and `Export MP4 (Beta)`
+  pills are gone; `FlyoverQuickActions.tsx` puts one circular More-actions FAB in the top-right
+  row (with Layer/Rapikan/Ikuti Rute) and opens a dark-glass popover with **Export Video (MP4)**
+  and **Simpan Peta Offline**, carrying download/render status on the FAB. The Ringkasan card
+  scroll area is capped so the row can never touch it. OTA-safe: no `android/` or dependency
+  change.
 - **Satellite option restored (pre-Satelit HD configuration)** — the Esri World Imagery base,
   `BaseMapStyle`/`resolveMapStyle`, the `Layers` toggle in `MapView` (Routes/Record) and
   `ActivityDetail` (Activities, Pro-gated) and `FlyoverMap.setMapStyle` are back exactly as they

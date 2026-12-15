@@ -4,16 +4,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bike,
-  Download,
   Eye,
   EyeOff,
   Footprints,
   Gauge,
-  Layers,
   Loader2,
   Lock,
   Mountain,
-  Navigation,
   Pause,
   Play,
   RotateCcw,
@@ -21,11 +18,10 @@ import {
   Timer,
   TrendingUp,
   Trophy,
-  Video,
-  Wand2,
   Zap,
 } from 'lucide-react';
 import FlyoverMap, { type FlyoverMapHandle, type FlyoverMapStyle } from '@/components/FlyoverMap';
+import FlyoverQuickActions from '@/components/FlyoverQuickActions';
 import ElevationChart from '@/components/ElevationChart';
 import FlyoverExportSheet from '@/components/FlyoverExportSheet';
 import ShareActivitySheet from '@/components/ShareActivitySheet';
@@ -49,6 +45,7 @@ import {
   type PersonalRecordEntry,
 } from '@/lib/activityAnalytics';
 import { buildFlyoverPath, type FlyoverSample } from '@/lib/flyover';
+import { loadOfflineRegions } from '@/lib/offlineMapStorage';
 import { buildRouteMilestones } from '@/lib/routeMilestones';
 import {
   averageSpeedKmh,
@@ -95,6 +92,8 @@ type Props = {
   onFollowRoute?: (activity: ActivityRecord) => void;
   /** Opens Offline Maps pre-filled with this route's corridor. */
   onSaveOfflineRoute?: (route: { name: string; coordinates: [number, number][] }) => void;
+  /** Live status of an offline-map download started from this activity. */
+  offlineDownload?: { downloading: boolean; percent: number } | null;
 };
 
 type DetailTab = 'summary' | 'splits' | 'pr';
@@ -114,6 +113,7 @@ export default function ActivityDetail({
   onTrackUpdated,
   onFollowRoute,
   onSaveOfflineRoute,
+  offlineDownload = null,
 }: Props) {
   const { isPro, user } = useAuth();
   const mapRef = useRef<FlyoverMapHandle | null>(null);
@@ -125,6 +125,8 @@ export default function ActivityDetail({
   const [snapping, setSnapping] = useState(false);
   const [introPending, setIntroPending] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [offlineSaved, setOfflineSaved] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>('summary');
   const [profile, setProfile] = useState<RiderProfile>(loadRiderProfile);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -149,6 +151,38 @@ export default function ActivityDetail({
   useEffect(() => {
     if (!isPro && exportOpen) setExportOpen(false);
   }, [isPro, exportOpen]);
+
+  // The action menu reports "Tersimpan" when this activity's corridor already
+  // exists on the device, including regions saved in an earlier session.
+  useEffect(() => {
+    if (!onSaveOfflineRoute || activity.coordinates.length < 2) {
+      setOfflineSaved(false);
+      return;
+    }
+    let cancelled = false;
+    void loadOfflineRegions(true)
+      .then((regions) => {
+        if (cancelled) return;
+        setOfflineSaved(
+          regions.some((region) => region.mode === 'route' && region.name === activity.title),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setOfflineSaved(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activity.coordinates.length,
+    activity.title,
+    onSaveOfflineRoute,
+    offlineDownload?.downloading,
+  ]);
+
+  const handleExportRenderingChange = useCallback((rendering: boolean) => {
+    setExportBusy(rendering);
+  }, []);
 
   const [weather, setWeather] = useState<ActivityWeather | null>(() => {
     const embedded = getEmbeddedActivityWeather(activity);
@@ -451,93 +485,38 @@ export default function ActivityDetail({
         </button>
       </div>
 
-      {/* Quick actions sit under the telemetry HUD so nothing overlaps it. */}
-      <div
-        className={`absolute right-3 top-[calc(env(safe-area-inset-top)+9rem)] z-40 flex flex-col items-end gap-2 transition-opacity duration-300 ${
-          cleanMode ? 'pointer-events-none opacity-0' : 'opacity-100'
-        }`}
-      >
-        {activity.isPlannedRoute && onFollowRoute && (
-          <button
-            type="button"
-            onClick={() => onFollowRoute(activity)}
-            aria-label="Ikuti rute ini"
-            title="Ikuti Rute"
-            className="flex h-10 items-center gap-1.5 rounded-full border border-sky-400/40 bg-sky-500/15 px-3 text-[11px] font-bold text-sky-300 shadow-xl backdrop-blur active:scale-95"
-          >
-            <Navigation size={16} />
-            Ikuti Rute
-          </button>
-        )}
-        {onSaveOfflineRoute && activity.coordinates.length > 1 && (
-          <button
-            type="button"
-            onClick={() => {
-              const coordinates = activity.coordinates
-                .filter(([lng, lat]) => Number.isFinite(lng) && Number.isFinite(lat))
-                .map(([lng, lat]) => [lng, lat] as [number, number]);
-              if (coordinates.length < 2) {
-                onNotice('Rute ini belum punya cukup titik untuk peta offline.');
-                return;
-              }
-              onSaveOfflineRoute({ name: activity.title, coordinates });
-            }}
-            aria-label="Simpan peta offline rute ini"
-            title="Simpan Peta Offline Rute Ini"
-            className="flex h-10 items-center gap-1.5 rounded-full border border-white/15 bg-zinc-950/90 px-3 text-[11px] font-bold text-white shadow-md backdrop-blur active:scale-95"
-          >
-            <Download size={16} className="text-[#B9F51E]" />
-            Simpan Peta Offline Rute Ini
-            {!isPro && (
-              <span className="rounded-full bg-[#B9F51E] px-1.5 py-0.5 text-[9px] font-bold text-[#0D1112]">
-                PRO
-              </span>
-            )}
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={toggleMapStyle}
-          aria-label={
-            mapStyle === 'outdoor' ? 'Ganti ke gaya satelit' : 'Ganti ke gaya outdoor'
+      {/* One expandable circular menu keeps the map's top-right corner free
+          and never reaches the summary card. */}
+      <FlyoverQuickActions
+        hidden={cleanMode}
+        isPro={isPro}
+        mapStyle={mapStyle}
+        snapping={snapping}
+        showFollowRoute={activity.isPlannedRoute && Boolean(onFollowRoute)}
+        showSnap={!activity.isPlannedRoute}
+        showOffline={Boolean(onSaveOfflineRoute) && activity.coordinates.length > 1}
+        exportBusy={exportBusy}
+        offline={{
+          downloading: offlineDownload?.downloading ?? false,
+          percent: offlineDownload?.percent ?? 0,
+          saved: offlineSaved,
+        }}
+        onFollowRoute={() => onFollowRoute?.(activity)}
+        onToggleMapStyle={toggleMapStyle}
+        onSnap={() => void snapToRoad()}
+        onExport={isPro ? openExport : () => requirePro('Export Video MP4 khusus Pro.')}
+        onSaveOffline={() => {
+          if (!onSaveOfflineRoute) return;
+          const coordinates = activity.coordinates
+            .filter(([lng, lat]) => Number.isFinite(lng) && Number.isFinite(lat))
+            .map(([lng, lat]) => [lng, lat] as [number, number]);
+          if (coordinates.length < 2) {
+            onNotice('Rute ini belum punya cukup titik untuk peta offline.');
+            return;
           }
-          className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-[#151B1D]/85 text-slate-100 shadow-xl backdrop-blur active:scale-95"
-        >
-          <Layers size={18} />
-        </button>
-        {!activity.isPlannedRoute && (
-          <button
-            type="button"
-            onClick={() => void snapToRoad()}
-            disabled={snapping}
-            aria-label="Rapikan rute ke jalan"
-            aria-busy={snapping}
-            title="Rapikan ke Jalan"
-            className="flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-[#151B1D]/85 text-[#B9F51E] shadow-xl backdrop-blur active:scale-95 disabled:opacity-60"
-          >
-            {snapping ? <Loader2 size={18} className="animate-spin" /> : <Wand2 size={18} />}
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={
-            isPro ? openExport : () => requirePro('Export Video MP4 khusus Pro.')
-          }
-          aria-label="Export MP4 (Beta)"
-          title="Export MP4 (Beta)"
-          className="flex h-10 items-center gap-1.5 rounded-full border border-white/15 bg-[#151B1D]/85 px-3 text-[11px] font-bold text-slate-100 shadow-xl backdrop-blur active:scale-95"
-        >
-          <Video size={16} className="text-[#B9F51E]" />
-          Export MP4
-          {isPro ? (
-            <span className="text-[9px] font-semibold text-[#B9F51E]">(Beta)</span>
-          ) : (
-            <span className="rounded-full bg-[#B9F51E] px-1.5 py-0.5 text-[9px] font-bold text-[#0D1112]">
-              👑 PRO
-            </span>
-          )}
-        </button>
-      </div>
+          onSaveOfflineRoute({ name: activity.title, coordinates });
+        }}
+      />
 
       <button
         type="button"
@@ -618,7 +597,7 @@ export default function ActivityDetail({
             })}
           </div>
 
-          <div className="max-h-[46vh] overflow-y-auto overscroll-contain p-3">
+          <div className="max-h-[min(46vh,calc(100dvh_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom)_-_24rem))] overflow-y-auto overscroll-contain p-3">
             {detailTab === 'summary' && (
               <div className="flex flex-col">
                 <div className="mb-2 flex items-center justify-between">
@@ -840,6 +819,7 @@ export default function ActivityDetail({
           milestones={milestones}
           onClose={closeExport}
           onNotice={onNotice}
+          onRenderingChange={handleExportRenderingChange}
         />
       )}
 

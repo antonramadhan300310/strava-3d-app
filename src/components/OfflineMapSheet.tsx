@@ -46,6 +46,10 @@ type Props = {
   route?: OfflineRouteTarget | null;
   initialMode?: 'area' | 'route';
   onNotice?: (message: string) => void;
+  /** Coarse download status so the activity action menu can show progress. */
+  onDownloadStateChange?: (
+    state: { downloading: boolean; percent: number } | null,
+  ) => void;
 };
 
 type SheetTab = 'download' | 'saved';
@@ -61,6 +65,7 @@ export default function OfflineMapSheet({
   route = null,
   initialMode = 'area',
   onNotice,
+  onDownloadStateChange,
 }: Props) {
   const maps = useOfflineMaps(open);
   const [mounted, setMounted] = useState(false);
@@ -71,9 +76,24 @@ export default function OfflineMapSheet({
   const [includeTerrain, setIncludeTerrain] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const nameTouchedRef = useRef(false);
+  const reportedStatusRef = useRef('idle');
   const allowed = canUseOfflineMaps({ isPro });
 
   useEffect(() => setMounted(true), []);
+
+  // Rounded to 10% so the parent only re-renders a handful of times.
+  useEffect(() => {
+    const next = maps.downloading
+      ? {
+          downloading: true,
+          percent: Math.min(100, Math.round((maps.progress?.percent ?? 0) / 10) * 10),
+        }
+      : null;
+    const key = next ? `${next.percent}` : 'idle';
+    if (reportedStatusRef.current === key) return;
+    reportedStatusRef.current = key;
+    onDownloadStateChange?.(next);
+  }, [maps.downloading, maps.progress?.percent, onDownloadStateChange]);
 
   useEffect(() => {
     if (!open) return;
