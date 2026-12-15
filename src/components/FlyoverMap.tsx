@@ -7,14 +7,7 @@ import { applySky } from '@/lib/mapSky';
 import { createActivityMarkerElement } from '@/lib/activityMarker';
 import type { ActivityType } from '@/lib/valhalla';
 import type { MapProvider } from '@/lib/mapProvider';
-import {
-  initialMapStyle,
-  installTerrain,
-  readBaseMapStyle,
-  resolveMapStyle,
-  writeBaseMapStyle,
-  type BaseMapStyle,
-} from '@/lib/mapStyle';
+import { initialMapStyle, installTerrain } from '@/lib/mapStyle';
 import { applyCleanAllmovaMapStyle } from '@/lib/mapStyleSanitizer';
 import { offlineRequestTransform, registerOfflineMapProtocol } from '@/lib/offlineMaps';
 import { drawRouteEndpointBadge, updateRouteEndpointMarkers } from '@/lib/routeEndpoints';
@@ -31,8 +24,6 @@ import {
   type FlyoverFrameCapture,
 } from '@/lib/flyoverExporter';
 import 'maplibre-gl/dist/maplibre-gl.css';
-
-export type FlyoverMapStyle = BaseMapStyle;
 
 const TERRAIN_SOURCE_ID = 'flyover-terrain';
 const HILLSHADE_LAYER_ID = 'flyover-hillshade';
@@ -92,8 +83,6 @@ export type FlyoverMapHandle = {
    * and returns the frame plus the marker position for the MP4 exporter.
    */
   captureProgressFrame: (progress: number) => Promise<FlyoverFrameCapture | null>;
-  /** Swaps the base map between Outdoor Terrain and Satellite Hybrid. */
-  setMapStyle: (style: FlyoverMapStyle) => void;
 };
 
 type Props = {
@@ -110,14 +99,7 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
   const mapRef = useRef<maplibregl.Map | null>(null);
   const providerRef = useRef(provider);
   const activityTypeRef = useRef(activityType);
-  const initialBaseStyle = useRef<FlyoverMapStyle>(readBaseMapStyle()).current;
-  const baseStyleRef = useRef<FlyoverMapStyle>(initialBaseStyle);
-  /** Outdoor is what MapLibre starts on, so a saved satellite still gets resolved. */
-  const appliedStyleRef = useRef(
-    initialBaseStyle === 'satellite' && provider === 'opendata'
-      ? `${provider}:outdoor`
-      : `${provider}:${initialBaseStyle}`,
-  );
+  const appliedProviderRef = useRef(provider);
   const markerRef = useRef<maplibregl.Marker | null>(null);
   const endpointMarkersRef = useRef<maplibregl.Marker[]>([]);
   const bearingRef = useRef<number | null>(null);
@@ -144,7 +126,7 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
     registerOfflineMapProtocol();
     const map = new maplibregl.Map({
       container: containerRef.current,
-      style: initialMapStyle(providerRef.current, baseStyleRef.current),
+      style: initialMapStyle(providerRef.current),
       center: [start[0], start[1]],
       zoom: FLYOVER_ZOOM,
       pitch: FLYOVER_PITCH,
@@ -159,8 +141,6 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
     });
     mapRef.current = map;
     map.touchZoomRotate.enableRotation();
-    // Offline satellite/DEM tiles must stay quiet; the flyover still renders.
-    map.on('error', () => undefined);
 
     markerRef.current = new maplibregl.Marker({
       element: createActivityMarkerElement(activityTypeRef.current, { pulse: false }),
@@ -174,9 +154,7 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
     // setStyle() (or a late style load) drops custom sources, so they are rebuilt.
     const onStyleLoad = () => {
       applySky(map);
-      applyCleanAllmovaMapStyle(map, {
-        isSatellite: baseStyleRef.current === 'satellite',
-      });
+      applyCleanAllmovaMapStyle(map);
       installTerrain(map, providerRef.current, {
         source: TERRAIN_SOURCE_ID,
         hillshade: HILLSHADE_LAYER_ID,
@@ -462,40 +440,18 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
           markerY: height > 0 ? clamp(point.y / height, 0, 1) : 0.5,
         };
       },
-      setMapStyle: (style) => {
-        const map = mapRef.current;
-        if (!map) return;
-        baseStyleRef.current = style;
-        appliedStyleRef.current = `${providerRef.current}:${style}`;
-        writeBaseMapStyle(style);
-        // `diff: false` forces a full reload so the hillshade and route layers
-        // are rebuilt from scratch on top of the new base style.
-        void resolveMapStyle(providerRef.current, style).then((resolved) => {
-          if (mapRef.current !== map) return;
-          map.setStyle(resolved, { diff: false });
-        });
-      },
     }),
     [],
   );
 
-  // A provider swap (from the map badge) must rebuild the current base style.
+  // A provider swap (from the map badge) must rebuild the base style.
   useEffect(() => {
-    const key = `${provider}:${baseStyleRef.current}`;
-    if (appliedStyleRef.current === key) return;
-    appliedStyleRef.current = key;
+    if (appliedProviderRef.current === provider) return;
+    appliedProviderRef.current = provider;
 
     const map = mapRef.current;
     if (!map) return;
-
-    let cancelled = false;
-    void resolveMapStyle(provider, baseStyleRef.current).then((style) => {
-      if (cancelled || mapRef.current !== map) return;
-      map.setStyle(style, { diff: false });
-    });
-    return () => {
-      cancelled = true;
-    };
+    map.setStyle(initialMapStyle(provider), { diff: false });
   }, [provider]);
 
   // MapLibre's stylesheet forces `position: relative` on this element, so the

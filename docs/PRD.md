@@ -100,8 +100,8 @@ atlet dengan estimasi daya, serta langganan PRO.
   ter-reveal bertahap. Kontrol Play/Pause, scrubber timeline, dan kecepatan putar (1×/2×/5×).
 - **Ekspor video MP4** flyover (khusus PRO) dan **kartu gambar** (poster/sticker) untuk dibagikan.
 - **Heatmap personal** (khusus PRO): intensitas rute yang sering dilewati (cyan → oranye → merah).
-- **Peta Satelit HD** (MapTiler, khusus PRO) di samping stack peta **OpenMap** bawaan
-  (OpenFreeMap + citra Esri + DEM AWS).
+- **Pilihan mesin peta**: stack **OpenMap** bawaan (OpenFreeMap + DEM AWS) atau **MapTiler Pro**
+  (`outdoor-v2` + terrain, dibuka dengan PIN).
 
 ### 3.4 Import & Export `.gpx`
 - **Impor** file `.gpx` (juga `.xml`/`*/*` karena Android kerap melaporkan GPX sebagai
@@ -128,7 +128,7 @@ atlet dengan estimasi daya, serta langganan PRO.
 - **Akun baru otomatis mendapat PRO Trial 14 hari** (trigger `start_pro_trial` di database).
 - **FREE**: perekaman GPS, aktivitas, rute dasar, ekspor/impor GPX.
 - **PRO** membuka: Export Video 3D Flyover 60 detik, Heatmap Personal Vektor, GAP & Virtual Power
-  FTP, Splits & Personal Records, Training Log & Target tak terbatas, Peta Satelit HD MapTiler,
+  FTP, Splits & Personal Records, Training Log & Target tak terbatas, mesin peta MapTiler Pro,
   dan **Peta Offline**.
 - **Paket PRO**: Bulanan **Rp 25.000/bulan**, Tahunan **Rp 240.000/tahun** (hemat 20%).
   Aktivasi dilakukan lewat admin (deep link WhatsApp dengan ringkasan paket & email akun).

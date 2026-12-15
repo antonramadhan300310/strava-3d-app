@@ -27,7 +27,6 @@ import {
   type StickerLayout,
 } from '@/lib/shareCard';
 import { captureSharePosterMap } from '@/lib/sharePoster';
-import { readBaseMapStyle } from '@/lib/mapStyle';
 import { saveCardImage, shareCardImage, type SaveImageOutcome } from '@/lib/shareImage';
 
 type Props = {
@@ -110,14 +109,11 @@ export default function ShareActivitySheet({ activity, provider, onClose, onNoti
   const [photo, setPhoto] = useState<PhotoState | null>(null);
   const [statsPosition, setStatsPosition] = useState<StatsPosition>('bottom');
   const [stickerLayout, setStickerLayout] = useState<StickerLayout>('compact');
-  /** The poster follows the layer the user picked on the map (Outdoor / Satelit HD). */
-  const baseStyle = useMemo(() => readBaseMapStyle(), []);
-
   const previewRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const photoUrlRef = useRef<string | null>(null);
   const photoRef = useRef<PhotoState | null>(null);
-  const posterCacheRef = useRef(new Map<string, HTMLCanvasElement | null>());
+  const posterCacheRef = useRef(new Map<ShareSizeKey, HTMLCanvasElement | null>());
   const pointersRef = useRef(new Map<number, { x: number; y: number }>());
   const gestureRef = useRef({
     mode: 'none' as 'none' | 'pan' | 'pinch',
@@ -141,18 +137,16 @@ export default function ShareActivitySheet({ activity, provider, onClose, onNoti
   const getPosterFrame = useCallback(
     async (key: ShareSizeKey): Promise<HTMLCanvasElement | null> => {
       const cache = posterCacheRef.current;
-      const cacheKey = `${baseStyle}:${key}`;
-      if (cache.has(cacheKey)) return cache.get(cacheKey) ?? null;
+      if (cache.has(key)) return cache.get(key) ?? null;
       const frame = await captureSharePosterMap({
         coordinates: activity.coordinates,
         size: key,
         provider,
-        baseStyle,
       });
-      cache.set(cacheKey, frame);
+      cache.set(key, frame);
       return frame;
     },
-    [activity.coordinates, provider, baseStyle],
+    [activity.coordinates, provider],
   );
 
   useEffect(() => {

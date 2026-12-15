@@ -47,18 +47,19 @@ Ada **dua provider** peta (`mapProvider.ts`): `opendata` (default, "OpenMap") da
 
 | Provider | Basemap | DEM / Terrain |
 | --- | --- | --- |
-| **opendata** (default) | Gaya vektor **OpenFreeMap Liberty** (`https://tiles.openfreemap.org/styles/liberty`). Varian **Satelit HD** = citra **Esri World Imagery** (`.../World_Imagery/MapServer/tile/{z}/{y}/{x}`, 256 px, `maxzoom` 19) + layer jalan/label Liberty (teks putih + halo gelap) ditumpuk transparan. | **AWS Terrain Tiles** `terrarium` (`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`) |
-| **maptiler** (Pro) | `outdoor-v2` dan `hybrid` MapTiler (`api.maptiler.com/maps/...`) | **MapTiler terrain-rgb-v2** (`tiles/terrain-rgb-v2/tiles.json`) |
+| **opendata** (default) | Gaya vektor **OpenFreeMap Liberty** (`https://tiles.openfreemap.org/styles/liberty`). Hanya satu layer dasar; tidak ada opsi citra satelit. | **AWS Terrain Tiles** `terrarium` (`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`) |
+| **maptiler** (Pro) | `outdoor-v2` MapTiler (`api.maptiler.com/maps/...`) | **MapTiler terrain-rgb-v2** (`tiles/terrain-rgb-v2/tiles.json`) |
 
 - `TERRAIN_EXAGGERATION = 1.5`, hillshade lembut ditambahkan pada `style.load` (karena `setStyle`
   membuang terrain/hillshade).
 - Tanpa `NEXT_PUBLIC_MAPTILER_KEY`, gaya MapTiler jatuh ke `FALLBACK_STYLE` (background gelap datar);
   rute tetap tampil, terrain tidak.
 - `mapSky.ts` menambahkan gradasi langit biru + kabut horizon agar puncak tidak menempel di void hitam.
-- Pilihan layer Outdoor/Satelit HD disimpan di `localStorage` (`tracker3d_base_map_style`) lewat
-  `mapStyle.ts` dan dipakai bersama oleh `MapView` (Routes/Record), flyover `ActivityDetail`
-  (Activities), Poster Peta 3D (`sharePoster.ts` menerima `baseStyle`) dan Video Export. Tile
-  satelit yang gagal (offline) diabaikan; `MapView` menampilkan chip satu-ketuk kembali ke peta standar.
+- Gaya dasar di-resolve oleh `initialMapStyle(provider)` di `mapStyle.ts` dan dipakai bersama oleh
+  `MapView` (Routes/Record), flyover `ActivityDetail` (Activities), Poster Peta 3D (`sharePoster.ts`)
+  dan Video Export. Kunci lama `tracker3d_base_map_style` (pilihan layer dari build sebelumnya)
+  dibersihkan oleh `clearLegacyBaseMapStyle()` supaya nilai `satellite` yang tersimpan tidak pernah
+  membuat peta kosong.
 
 ### 2.3 Routing, Geocoding, Elevasi, Cuaca
 | Fungsi | Sumber | Catatan |
