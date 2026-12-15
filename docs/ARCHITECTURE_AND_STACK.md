@@ -47,19 +47,18 @@ Ada **dua provider** peta (`mapProvider.ts`): `opendata` (default, "OpenMap") da
 
 | Provider | Basemap | DEM / Terrain |
 | --- | --- | --- |
-| **opendata** (default) | Gaya vektor **OpenFreeMap Liberty** (`https://tiles.openfreemap.org/styles/liberty`). Hanya satu layer dasar; tidak ada opsi citra satelit. | **AWS Terrain Tiles** `terrarium` (`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`) |
-| **maptiler** (Pro) | `outdoor-v2` MapTiler (`api.maptiler.com/maps/...`) | **MapTiler terrain-rgb-v2** (`tiles/terrain-rgb-v2/tiles.json`) |
+| **opendata** (default) | Gaya vektor **OpenFreeMap Liberty** (`https://tiles.openfreemap.org/styles/liberty`). Varian satelit = citra **Esri World Imagery** + layer jalan/label Liberty ditumpuk transparan. | **AWS Terrain Tiles** `terrarium` (`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`) |
+| **maptiler** (Pro) | `outdoor-v2` dan `hybrid` MapTiler (`api.maptiler.com/maps/...`) | **MapTiler terrain-rgb-v2** (`tiles/terrain-rgb-v2/tiles.json`) |
 
 - `TERRAIN_EXAGGERATION = 1.5`, hillshade lembut ditambahkan pada `style.load` (karena `setStyle`
   membuang terrain/hillshade).
 - Tanpa `NEXT_PUBLIC_MAPTILER_KEY`, gaya MapTiler jatuh ke `FALLBACK_STYLE` (background gelap datar);
   rute tetap tampil, terrain tidak.
 - `mapSky.ts` menambahkan gradasi langit biru + kabut horizon agar puncak tidak menempel di void hitam.
-- Gaya dasar di-resolve oleh `initialMapStyle(provider)` di `mapStyle.ts` dan dipakai bersama oleh
-  `MapView` (Routes/Record), flyover `ActivityDetail` (Activities), Poster Peta 3D (`sharePoster.ts`)
-  dan Video Export. Kunci lama `tracker3d_base_map_style` (pilihan layer dari build sebelumnya)
-  dibersihkan oleh `clearLegacyBaseMapStyle()` supaya nilai `satellite` yang tersimpan tidak pernah
-  membuat peta kosong.
+- Tombol `Layers` (**Gaya Satelit** / **Gaya Outdoor**) mengganti layer lewat `resolveMapStyle`:
+  ada di `MapView` (Routes dan Record) dan `ActivityDetail` (Activities, satelit khusus Pro).
+  Flyover memakai `FlyoverMap.setMapStyle`, jadi Video Export mengikuti layer yang dipilih.
+  Poster Peta 3D (`sharePoster.ts`) selalu memakai `initialMapStyle(provider)` (Outdoor).
 
 ### 2.3 Routing, Geocoding, Elevasi, Cuaca
 | Fungsi | Sumber | Catatan |

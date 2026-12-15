@@ -109,6 +109,7 @@ export default function ShareActivitySheet({ activity, provider, onClose, onNoti
   const [photo, setPhoto] = useState<PhotoState | null>(null);
   const [statsPosition, setStatsPosition] = useState<StatsPosition>('bottom');
   const [stickerLayout, setStickerLayout] = useState<StickerLayout>('compact');
+
   const previewRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const photoUrlRef = useRef<string | null>(null);

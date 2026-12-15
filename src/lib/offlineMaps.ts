@@ -1,9 +1,10 @@
 import maplibregl, { type StyleSpecification } from 'maplibre-gl';
 import {
   hasMaptilerKey,
-  initialMapStyle,
   MAPTILER_TERRAIN_TILEJSON,
   OPEN_DATA_TERRAIN_TILE_TEMPLATE,
+  resolveMapStyle,
+  type BaseMapStyle,
 } from './mapStyle';
 import type { MapProvider } from './mapProvider';
 import {
@@ -198,8 +199,9 @@ function sourceEntries(style: StyleSpecification): [string, StyleSource][] {
 
 async function loadStyleSpec(
   provider: MapProvider,
+  baseStyle: BaseMapStyle,
 ): Promise<{ style: StyleSpecification; styleUrl: string | null }> {
-  const resolved = initialMapStyle(provider);
+  const resolved = await resolveMapStyle(provider, baseStyle);
   if (typeof resolved !== 'string') return { style: resolved, styleUrl: null };
   const response = await fetch(resolved);
   if (!response.ok) throw new OfflineMapError(`Gaya peta gagal dimuat (HTTP ${response.status}).`);
@@ -288,9 +290,10 @@ function terrainSource(provider: MapProvider): { id: string; kind: OfflineSource
  */
 export async function collectOfflinePlan(
   provider: MapProvider,
+  baseStyle: BaseMapStyle,
   includeTerrain: boolean,
 ): Promise<OfflineSourcePlan> {
-  const { style, styleUrl } = await loadStyleSpec(provider);
+  const { style, styleUrl } = await loadStyleSpec(provider, baseStyle);
   const sources: OfflineTileSource[] = [];
   const tilejsonUrls: string[] = [];
 
@@ -342,6 +345,7 @@ export async function collectOfflinePlan(
 export type OfflineDownloadRequest = {
   name: string;
   provider: MapProvider;
+  baseStyle?: BaseMapStyle;
   mode: OfflineRegionMode;
   bounds?: Bounds | null;
   coordinates?: LngLat[] | null;
@@ -496,8 +500,9 @@ export async function downloadOfflineRegion(
     throw new OfflineMapError('Tidak ada tile pada area ini.');
   }
 
+  const baseStyle = request.baseStyle ?? 'outdoor';
   const includeTerrain = request.includeTerrain === true;
-  const plan = await collectOfflinePlan(request.provider, includeTerrain);
+  const plan = await collectOfflinePlan(request.provider, baseStyle, includeTerrain);
   const baseSources = plan.sources.filter((source) => source.kind !== 'raster-dem');
   if (baseSources.length === 0) {
     throw new OfflineMapError('Sumber tile peta tidak ditemukan.');

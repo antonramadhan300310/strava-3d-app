@@ -699,8 +699,8 @@ function drawHud(
  * Slim ALLMOVA lockup on every export, free or pro.
  *
  * The mark sits in a semi-transparent dark pill above the stats card so the
- * white wordmark keeps its contrast over bright terrain and a dark night map
- * alike.
+ * white wordmark keeps its contrast over bright terrain, satellite imagery and
+ * a dark night map alike.
  */
 function drawVideoWatermark(
   context: CanvasRenderingContext2D,

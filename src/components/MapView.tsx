@@ -2,7 +2,7 @@
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
-import { LocateFixed, Mountain, Square, Download, WifiOff } from 'lucide-react';
+import { Layers, LocateFixed, Mountain, Square, Download, WifiOff } from 'lucide-react';
 import { toLngLatEle, type LngLat, type LngLatEle } from '@/lib/polyline';
 import { gpsBadgeText, gpsQuality, type GpsQuality } from '@/lib/metrics';
 import { applySky } from '@/lib/mapSky';
@@ -13,10 +13,11 @@ import { registerOfflineMapProtocol, offlineRequestTransform } from '@/lib/offli
 import { hasOfflineRegions } from '@/lib/offlineMapStorage';
 import type { Bounds } from '@/lib/tileMath';
 import {
-  clearLegacyBaseMapStyle,
   hasMaptilerKey,
   initialMapStyle,
   installTerrain,
+  resolveMapStyle,
+  type BaseMapStyle,
 } from '@/lib/mapStyle';
 import {
   HEATMAP_CASING_LAYER_ID,
@@ -70,6 +71,7 @@ export type MapViewHandle = {
   flyTo: (center: LngLat, zoom?: number, duration?: number) => void;
   fitCoordinates: (coordinates: (LngLat | LngLatEle)[]) => void;
   toggleDimension: () => void;
+  toggleStyle: () => void;
   locate: () => void;
   getCenter: () => LngLat | null;
   getZoom: () => number;
@@ -194,6 +196,8 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
   const appliedHeatmapRef = useRef<{ lines: unknown }>({
     lines: null,
   });
+  const [mapStyle, setMapStyle] = useState<BaseMapStyle>('outdoor');
+  const mapStyleRef = useRef<BaseMapStyle>('outdoor');
   const [is3D, setIs3D] = useState(true);
   const sportModeRef = useRef(sportMode);
   const is3DRef = useRef(is3D);
@@ -202,8 +206,8 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
   const [autoFollow, setAutoFollow] = useState(followEnabled);
   const [offline, setOffline] = useState(false);
   const [hasSavedOffline, setHasSavedOffline] = useState(false);
-  /** Provider currently handed to MapLibre, to avoid reloading on mount. */
-  const appliedProviderRef = useRef(provider);
+  /** Provider+style currently handed to MapLibre, to avoid reloading on mount. */
+  const appliedStyleRef = useRef(`${provider}:outdoor`);
 
   routeRef.current = route;
   routeSegmentsRef.current = routeSegments;
@@ -213,6 +217,7 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
   positionRef.current = livePosition;
   is3DRef.current = is3D;
   sportModeRef.current = sportMode;
+  mapStyleRef.current = mapStyle;
   providerRef.current = provider;
   heatmapRef.current = heatmap;
 
@@ -375,7 +380,10 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
         hillshade: HILLSHADE_LAYER_ID,
       });
       // Runs after terrain so Hike can raise the existing hillshade layer.
-      applyCleanAllmovaMapStyle(map, { sportMode: sportModeRef.current });
+      applyCleanAllmovaMapStyle(map, {
+        isSatellite: mapStyleRef.current === 'satellite',
+        sportMode: sportModeRef.current,
+      });
       ensureRouteLayers();
       routeEndpointMarkersRef.current = updateRouteEndpointMarkers(
         map,
@@ -408,23 +416,26 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
     };
   }, []);
 
-  // Older builds stored a `satellite` layer that no longer exists; drop the key
-  // so the map never tries to resolve a style the app does not build.
+  // Reloads the base style when the provider or Outdoor/Satellite choice
+  // changes. `setStyle` fires `style.load`, which re-installs terrain, sky and
+  // the route layers on top of the new base map.
   useEffect(() => {
-    clearLegacyBaseMapStyle();
-  }, []);
-
-  // Reloads the base style when the provider changes. `setStyle` fires
-  // `style.load`, which re-installs terrain, sky and the route layers on top of
-  // the new base map.
-  useEffect(() => {
-    if (appliedProviderRef.current === provider) return;
-    appliedProviderRef.current = provider;
+    const key = `${provider}:${mapStyle}`;
+    if (appliedStyleRef.current === key) return;
+    appliedStyleRef.current = key;
 
     const map = mapRef.current;
     if (!map) return;
-    map.setStyle(initialMapStyle(provider), { diff: false });
-  }, [provider]);
+
+    let cancelled = false;
+    void resolveMapStyle(provider, mapStyle).then((style) => {
+      if (cancelled || mapRef.current !== map) return;
+      map.setStyle(style, { diff: false });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [provider, mapStyle]);
 
   const resizeHalo = useCallback(() => {
     const map = mapRef.current;
@@ -529,7 +540,10 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    applyCleanAllmovaMapStyle(map, { sportMode });
+    applyCleanAllmovaMapStyle(map, {
+      isSatellite: mapStyleRef.current === 'satellite',
+      sportMode,
+    });
   }, [sportMode]);
 
   useEffect(() => {
@@ -607,6 +621,10 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
     if (next) applySky(map);
     setIs3D(next);
   }, [is3D]);
+
+  const toggleStyle = useCallback(() => {
+    setMapStyle((current) => (current === 'outdoor' ? 'satellite' : 'outdoor'));
+  }, []);
 
   const flyTo = useCallback((center: LngLat, zoom = 16, duration = 1200) => {
     mapRef.current?.flyTo({ center, zoom, duration });
@@ -705,12 +723,13 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
       flyTo,
       fitCoordinates,
       toggleDimension,
+      toggleStyle,
       locate,
       getCenter,
       getZoom,
       getBounds,
     }),
-    [flyTo, fitCoordinates, toggleDimension, locate, getCenter, getZoom, getBounds],
+    [flyTo, fitCoordinates, toggleDimension, toggleStyle, locate, getCenter, getZoom, getBounds],
   );
 
   useEffect(() => {
@@ -792,6 +811,12 @@ const MapView = forwardRef<MapViewHandle, Props>(function MapView(
         </button>
         <FloatingButton label={is3D ? 'Tampilan 2D' : 'Tampilan 3D'} onClick={toggleDimension}>
           {is3D ? <Square size={20} /> : <Mountain size={20} />}
+        </FloatingButton>
+        <FloatingButton
+          label={mapStyle === 'outdoor' ? 'Gaya Satelit' : 'Gaya Outdoor'}
+          onClick={toggleStyle}
+        >
+          <Layers size={20} />
         </FloatingButton>
         <FloatingButton label="Lokasi Saya" onClick={locate} busy={locating}>
           <LocateFixed size={20} />

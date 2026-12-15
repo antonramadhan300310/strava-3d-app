@@ -63,8 +63,6 @@ export async function captureSharePosterMap({
 }: SharePosterMapInput): Promise<HTMLCanvasElement | null> {
   if (typeof document === 'undefined') return null;
 
-  const style = initialMapStyle(provider);
-
   // Stored polylines are not always `[lng, lat]`; reuse the single parser that
   // also swaps a latitude-first row and drops out-of-range points, but never
   // re-guess the axis order of an already valid track.
@@ -99,7 +97,7 @@ export async function captureSharePosterMap({
 
   const map = new maplibregl.Map({
     container,
-    style,
+    style: initialMapStyle(provider),
     center: bounds.getCenter(),
     zoom: 12,
     pitch: POSTER_PITCH,
@@ -119,7 +117,7 @@ export async function captureSharePosterMap({
   const onStyleLoad = () => {
     styleReady = true;
     map.resize();
-    applyCleanAllmovaMapStyle(map);
+    applyCleanAllmovaMapStyle(map, { isSatellite: false });
     applyPosterSky(map);
     installTerrain(map, provider, {
       source: TERRAIN_SOURCE_ID,

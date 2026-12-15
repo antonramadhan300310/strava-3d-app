@@ -3,17 +3,19 @@
  * Regression test for the base map style (`src/lib/mapStyle.ts`) and the
  * basemap treatment (`src/lib/mapStyleSanitizer.ts`).
  *
- * The app ships a single Outdoor base. The Esri World Imagery layer ("Satelit
- * HD") was removed, so this test pins that:
+ * The satellite option predates the short-lived "Satelit HD" rework, so this
+ * test pins that original configuration:
  *
- * - no satellite style is built or exported and no style fetch happens,
- * - the Open Data provider stays on the OpenFreeMap Liberty vector style,
- * - MapTiler without a key falls back to the flat dark style,
- * - a `satellite` value stored by an older build is dropped (Outdoor wins),
- * - the sanitizer keeps neutralising roads and keeps the Hike treatment.
+ * - Outdoor stays on the OpenFreeMap Liberty vector style,
+ * - the Open Data satellite base is Esri World Imagery with the Liberty
+ *   roads/labels stacked on top (fetch, cache, fallback),
+ * - MapTiler keeps outdoor-v2 and hybrid style URLs,
+ * - the sanitizer draws thin translucent roads over imagery and never applies
+ *   the Hike treatment or fill overrides on satellite,
+ * - the standard basemap is still neutralised and Hike still paints trails.
  *
- * Only the real source modules are exercised; the DOM storage boundary is
- * stubbed and `fetch` is watched to prove it is never called.
+ * Only the real source modules are exercised; the network boundary is stubbed
+ * with a Liberty fixture and `fetch` calls are counted.
  *
  * Usage: node scripts/map-style.test.mjs
  */
@@ -44,21 +46,57 @@ await transpile('mapStyle');
 await transpile('mapStyleSanitizer');
 
 const LIBERTY_URL = 'https://tiles.openfreemap.org/styles/liberty';
+const ESRI_TILES =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+const ESRI_ATTRIBUTION = 'Esri, Maxar, Earthstar Geographics';
+const MAPTILER_KEY = 'test-key';
+process.env.NEXT_PUBLIC_MAPTILER_KEY = MAPTILER_KEY;
 
-// Minimal DOM storage so the module's browser-only helpers can run in Node.
-const storage = new Map();
-globalThis.window = {
-  localStorage: {
-    getItem: (key) => (storage.has(key) ? storage.get(key) : null),
-    setItem: (key, value) => storage.set(key, value),
-    removeItem: (key) => storage.delete(key),
+const LIBERTY_FIXTURE = {
+  version: 8,
+  glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
+  sprite: 'https://tiles.openfreemap.org/sprites/liberty',
+  sources: {
+    openmaptiles: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' },
   },
+  layers: [
+    { id: 'background', type: 'background', paint: { 'background-color': '#eef3f5' } },
+    {
+      id: 'landuse',
+      type: 'fill',
+      source: 'openmaptiles',
+      'source-layer': 'landuse',
+      paint: { 'fill-color': '#dde7dc' },
+    },
+    {
+      id: 'road-primary',
+      type: 'line',
+      source: 'openmaptiles',
+      'source-layer': 'transportation',
+      paint: { 'line-color': '#888888', 'line-width': 4 },
+    },
+    {
+      id: 'road-label',
+      type: 'symbol',
+      source: 'openmaptiles',
+      'source-layer': 'transportation_name',
+      layout: { 'text-field': '{name}' },
+    },
+    {
+      id: 'orphan-line',
+      type: 'line',
+      source: 'missing-source',
+      paint: { 'line-color': '#000000' },
+    },
+  ],
 };
 
 let fetchCalls = [];
+let libertyPayload = LIBERTY_FIXTURE;
 globalThis.fetch = async (url) => {
   fetchCalls.push(String(url));
-  throw new Error('the base map style must never be fetched');
+  if (libertyPayload === 'error') throw new Error('offline');
+  return { ok: true, json: async () => libertyPayload };
 };
 
 const results = [];
@@ -76,79 +114,93 @@ try {
   const mapStyle = await import(pathToFileURL(path.join(tempDir, 'mapStyle.mjs')).href);
   const sanitizer = await import(pathToFileURL(path.join(tempDir, 'mapStyleSanitizer.mjs')).href);
 
-  const { FALLBACK_STYLE, clearLegacyBaseMapStyle, initialMapStyle } = mapStyle;
+  const { FALLBACK_STYLE, initialMapStyle, resolveMapStyle } = mapStyle;
   const { applyCleanAllmovaMapStyle } = sanitizer;
 
-  await check('the Open Data base stays the synchronous Liberty vector style', () => {
+  await check('Outdoor starts on the synchronous Liberty vector style', () => {
     assert.equal(initialMapStyle('opendata'), LIBERTY_URL);
+    assert.equal(initialMapStyle('opendata', 'satellite'), LIBERTY_URL);
   });
 
-  await check('MapTiler without a key falls back to the flat dark style', () => {
-    assert.equal(initialMapStyle('maptiler'), FALLBACK_STYLE);
-    assert.equal(FALLBACK_STYLE.sources && Object.keys(FALLBACK_STYLE.sources).length, 0);
-  });
-
-  await check('resolving a base style never touches the network', () => {
+  await check('Outdoor never touches the network', async () => {
+    assert.equal(await resolveMapStyle('opendata', 'outdoor'), LIBERTY_URL);
     assert.deepEqual(fetchCalls, []);
   });
 
-  await check('no satellite style is exported anymore', () => {
-    for (const name of [
-      'ESRI_WORLD_IMAGERY_TILES',
-      'ESRI_ATTRIBUTION',
-      'ESRI_SATELLITE_SOURCE_ID',
-      'SATELLITE_MAX_ZOOM',
-      'BASE_MAP_STYLE_LABELS',
-      'resolveMapStyle',
-      'readBaseMapStyle',
-      'writeBaseMapStyle',
-      'subscribeBaseMapStyle',
-    ]) {
-      assert.equal(name in mapStyle, false, `${name} should be gone`);
-    }
+  await check('MapTiler keeps outdoor-v2 and hybrid style URLs', () => {
+    assert.equal(
+      initialMapStyle('maptiler', 'outdoor'),
+      `https://api.maptiler.com/maps/outdoor-v2/style.json?key=${MAPTILER_KEY}`,
+    );
+    assert.equal(
+      initialMapStyle('maptiler', 'satellite'),
+      `https://api.maptiler.com/maps/hybrid/style.json?key=${MAPTILER_KEY}`,
+    );
   });
 
-  await check('the style module no longer references Esri World Imagery', async () => {
-    const source = await readFile(path.join(root, 'src/lib/mapStyle.ts'), 'utf8');
-    assert.equal(/arcgisonline|World_Imagery|World Imagery/.test(source), false);
+  await check('satellite builds the Esri World Imagery hybrid', async () => {
+    const style = await resolveMapStyle('opendata', 'satellite');
+
+    assert.deepEqual(fetchCalls, [LIBERTY_URL]);
+    assert.equal(style.version, 8);
+    assert.equal(style.glyphs, LIBERTY_FIXTURE.glyphs);
+    assert.equal(style.sprite, LIBERTY_FIXTURE.sprite);
+
+    assert.deepEqual(style.sources['esri-satellite'], {
+      type: 'raster',
+      tiles: [ESRI_TILES],
+      tileSize: 256,
+      maxzoom: 18,
+      attribution: ESRI_ATTRIBUTION,
+    });
+    assert.equal(style.sources.openmaptiles.type, 'vector');
+
+    assert.deepEqual(
+      style.layers.map((layer) => layer.id),
+      ['satellite-background', 'satellite-imagery', 'road-primary', 'road-label'],
+    );
+    assert.equal(style.layers[0].type, 'background');
+    assert.equal(style.layers[1].type, 'raster');
+    assert.equal(style.layers[1].source, 'esri-satellite');
+    assert.deepEqual(style.layers[1].paint, { 'raster-opacity': 1 });
   });
 
-  await check('the basemap sanitizer has no satellite branch left', async () => {
-    const source = await readFile(path.join(root, 'src/lib/mapStyleSanitizer.ts'), 'utf8');
-    assert.equal(/isSatellite|SATELLITE_/.test(source), false);
+  await check('the satellite hybrid is cached after the first fetch', async () => {
+    const before = fetchCalls.length;
+    const style = await resolveMapStyle('opendata', 'satellite');
+    assert.equal(fetchCalls.length, before);
+    assert.equal(style.layers[1].source, 'esri-satellite');
   });
 
-  await check('a stored satellite choice is dropped so Outdoor wins', () => {
-    storage.set('tracker3d_base_map_style', 'satellite');
-    clearLegacyBaseMapStyle();
-    assert.equal(storage.has('tracker3d_base_map_style'), false);
-    assert.equal(initialMapStyle('opendata'), LIBERTY_URL);
+  await check('satellite roads become thin translucent traces', () => {
+    const map = fakeMap(baseLayers());
+
+    applyCleanAllmovaMapStyle(map, { isSatellite: true, sportMode: 'cycling' });
+
+    assert.equal(map.paintOf('road-motorway', 'line-color'), 'rgba(255, 255, 255, 0.28)');
+    assert.equal(map.paintOf('road-motorway', 'line-opacity'), 1);
+    assert.equal(map.paintOf('road-motorway', 'line-width'), 1.8);
+    assert.equal(map.paintOf('road-motorway-casing', 'line-color'), 'rgba(13, 17, 18, 0.35)');
+    // The vector fill must not cover the imagery.
+    assert.equal(map.paintOf('road-fill', 'fill-color'), '#888888');
+    // App layers are never restyled, including the imagery itself.
+    assert.equal(map.paintOf('route-line-layer', 'line-color'), '#B9F51E');
+    assert.equal(map.paintOf('satellite-imagery', 'raster-opacity'), 1);
   });
 
-  await check('blocked storage cannot break the map', () => {
-    const original = globalThis.window.localStorage;
-    globalThis.window.localStorage = {
-      getItem() {
-        throw new Error('blocked');
-      },
-      setItem() {
-        throw new Error('blocked');
-      },
-      removeItem() {
-        throw new Error('blocked');
-      },
-    };
-    try {
-      assert.doesNotThrow(() => clearLegacyBaseMapStyle());
-    } finally {
-      globalThis.window.localStorage = original;
-    }
+  await check('Hike never repaints the satellite base', () => {
+    const map = fakeMap(baseLayers());
+
+    applyCleanAllmovaMapStyle(map, { isSatellite: true, sportMode: 'hike' });
+
+    assert.equal(map.paintOf('path-trail', 'line-color'), '#94a3b8');
+    assert.equal(map.layoutOf('poi-peak', 'visibility'), 'none');
   });
 
   await check('roads are neutralised and the route keeps its lime', () => {
     const map = fakeMap(baseLayers());
 
-    applyCleanAllmovaMapStyle(map, { sportMode: 'cycling' });
+    applyCleanAllmovaMapStyle(map, { isSatellite: false, sportMode: 'cycling' });
 
     assert.equal(map.paintOf('road-motorway', 'line-color'), '#FFFFFF');
     assert.equal(map.paintOf('road-motorway', 'line-width'), 3);
@@ -161,7 +213,7 @@ try {
   await check('hike paints trails amber, keeps peaks and restores on switch back', () => {
     const map = fakeMap(baseLayers());
 
-    applyCleanAllmovaMapStyle(map, { sportMode: 'hike' });
+    applyCleanAllmovaMapStyle(map, { isSatellite: false, sportMode: 'hike' });
 
     assert.equal(map.paintOf('path-trail', 'line-color'), '#D97706');
     assert.equal(map.paintOf('path-trail', 'line-width'), 2.6);
@@ -170,13 +222,35 @@ try {
     assert.equal(map.layoutOf('poi-shops', 'visibility'), 'none');
     assert.equal(map.paintOf('route-line-layer', 'line-color'), '#B9F51E');
 
-    applyCleanAllmovaMapStyle(map, { sportMode: 'cycling' });
+    applyCleanAllmovaMapStyle(map, { isSatellite: false, sportMode: 'cycling' });
 
     assert.equal(map.paintOf('path-trail', 'line-color'), '#94a3b8');
     assert.equal(map.paintOf('path-trail', 'line-width'), 1.2);
     // The style never defined line-dasharray, so the override is removed.
     assert.equal(map.paintOf('path-trail', 'line-dasharray'), null);
     assert.equal(map.layoutOf('poi-peak', 'visibility'), 'none');
+  });
+
+  await check('an offline Liberty fetch falls back to the flat dark style', async () => {
+    libertyPayload = 'error';
+    // A fresh module instance, so the failed request is not served from cache.
+    const offline = await import(`${pathToFileURL(path.join(tempDir, 'mapStyle.mjs')).href}?offline`);
+    const style = await offline.resolveMapStyle('opendata', 'satellite');
+    assert.equal(style, offline.FALLBACK_STYLE);
+    assert.equal(Object.keys(style.sources).length, 0);
+  });
+
+  await check('the source keeps the Esri tile template and attribution', async () => {
+    const source = await readFile(path.join(root, 'src/lib/mapStyle.ts'), 'utf8');
+    assert.match(source, /arcgisonline\.com\/ArcGIS\/rest\/services\/World_Imagery/);
+    assert.match(source, /Esri, Maxar, Earthstar Geographics/);
+    assert.match(source, /maxzoom: 18/);
+  });
+
+  await check('the sanitizer keeps the satellite branch', async () => {
+    const source = await readFile(path.join(root, 'src/lib/mapStyleSanitizer.ts'), 'utf8');
+    assert.match(source, /isSatellite/);
+    assert.match(source, /SATELLITE_CORE/);
   });
 } finally {
   await rm(tempDir, { recursive: true, force: true });
@@ -196,6 +270,20 @@ function baseLayers() {
       source: 'openmaptiles',
       'source-layer': 'transportation',
       paint: { 'line-color': '#888888', 'line-width': 4 },
+    },
+    {
+      id: 'road-motorway-casing',
+      type: 'line',
+      source: 'openmaptiles',
+      'source-layer': 'transportation',
+      paint: { 'line-color': '#888888', 'line-width': 6 },
+    },
+    {
+      id: 'road-fill',
+      type: 'fill',
+      source: 'openmaptiles',
+      'source-layer': 'transportation',
+      paint: { 'fill-color': '#888888' },
     },
     {
       id: 'road-residential',
@@ -230,6 +318,12 @@ function baseLayers() {
       type: 'line',
       source: 'route-line',
       paint: { 'line-color': '#B9F51E' },
+    },
+    {
+      id: 'satellite-imagery',
+      type: 'raster',
+      source: 'esri-satellite',
+      paint: { 'raster-opacity': 1 },
     },
   ];
 }

@@ -203,14 +203,25 @@ dev server before building, and delete `.next/` before restarting it afterwards.
 - `src/lib/heatmapRenderer.ts` — paint for the three heatmap layers: charcoal `casing`
   (+8 px, blur 4), a soft `glow`, and the neon `core` (blur 1). Colour is a `step` on
   `weight`: cyan `#00E5FF` under 2, orange `#FF6D00` 2–4, laser red `#FF1744` from 5.
-- `src/lib/mapStyle.ts` — the base map. `initialMapStyle(provider)` returns the OpenFreeMap
-  Liberty vector style for the Open Data stack (AWS terrarium DEM) or MapTiler `outdoor-v2`
-  when a key is configured, and `FALLBACK_STYLE` (flat dark) without one. There is a single
-  base layer: `clearLegacyBaseMapStyle()` drops the `tracker3d_base_map_style` key an older
-  build may have left behind, so a stale `satellite` value can never blank the map.
+- `src/lib/mapStyle.ts` — the base map. `BaseMapStyle = 'outdoor' | 'satellite'`.
+  `initialMapStyle(provider, base = 'outdoor')` returns the synchronous style (OpenFreeMap
+  Liberty for the Open Data stack, MapTiler `outdoor-v2` / `hybrid` with a key, `FALLBACK_STYLE`
+  without one); `resolveMapStyle(provider, base)` is the async variant the maps call on a layer
+  switch. The Open Data satellite base is **Esri World Imagery**
+  (`server.arcgisonline.com/.../World_Imagery/MapServer/tile/{z}/{y}/{x}`, 256 px, `maxzoom` 18,
+  © Esri, Maxar, Earthstar Geographics) with only the Liberty `line`/`symbol` layers stacked
+  transparently on top (`satellite-background` + `satellite-imagery` raster layers); the hybrid
+  is fetched once, cached, and falls back to `FALLBACK_STYLE` when offline. The UI label is
+  **Gaya Satelit** (the `Layers` floating button toggles it in `MapView`, i.e. Routes and Record);
+  `ActivityDetail` (Activities) has the same button and gates satellite behind Pro.
+  `FlyoverMap` exposes `setMapStyle` so the flyover and the MP4 export follow the choice. The
+  choice is component state, not persisted (no `localStorage` key).
 - `src/lib/mapStyleSanitizer.ts` — neutralises the basemap for cycling/run/walking;
   `sportMode: 'hike'` additionally paints path/footway/track/steps amber (`#D97706`,
   dashed, 2.6 px), keeps peak/camp/spring labels, and turns up hillshade/contours.
+  `isSatellite: true` draws roads as thin translucent traces (`rgba(255,255,255,0.28)` core,
+  `rgba(13,17,18,0.35)` casing, width ×0.45), skips road fills so the imagery stays visible and
+  never applies the Hike treatment.
   Originals are snapshotted per map so switching sport restores the neutral style (a property
   the style never defined is reset with `null`);
   `resetCleanAllmovaMapStyleSnapshots` clears them after `setStyle`.
@@ -243,7 +254,8 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   (`1080×1350` feed / `1080×1920` story, `pixelRatio: 1`, `preserveDrawingBuffer`, then
   `map.resize()`) with pitch 50, route-aligned bearing, `applyCleanAllmovaMapStyle`, a
   charcoal sky/fog and terrain + hillshade. The style comes from `initialMapStyle(provider)`
-  before the map exists; `copyCanvas` still verifies the frame is readable. The track is
+  before the map exists (the poster renders the Outdoor base, as it did before the Satelit HD
+  rework); `copyCanvas` still verifies the frame is readable. The track is
   validated through
   `normalizeRouteCoordinates`, `posterBounds` pads a sub-250 m route, and `fitBounds`
   (`maxZoom` 16, `duration: 0`, `animate: false`) locks the camera before a clamped
@@ -406,7 +418,7 @@ npm run test:snap           # Valhalla deviation guard + elevation-only enrichme
 npm run test:route          # hybrid per-segment routing, smart fallback, 3D distance + Naismith (scripts/route-builder.test.mjs)
 npm run test:duration       # pocket-screen elapsed/moving duration (scripts/recording-duration.test.mjs)
 npm run test:flyover        # progressive video HUD stats + smoothed speed (scripts/flyover-stats.test.mjs)
-npm run test:mapstyle       # single Outdoor base, no style fetch, legacy satellite fallback, road/hike paint (scripts/map-style.test.mjs)
+npm run test:mapstyle       # Esri satellite hybrid, MapTiler URLs, cached/offline style, road/hike paint (scripts/map-style.test.mjs)
 npm test                    # all of the above
 ```
 
@@ -484,12 +496,12 @@ The product/technical documentation lives in `docs/` and is kept in sync with `m
 
 Recently shipped and stable on `main`:
 
-- **Satelit HD removed (single Outdoor base)** — the Esri World Imagery layer, the
-  `MapLayerSwitcher` popover and the `baseStyle` plumbing in `sharePoster`/`offlineMaps` are
-  gone; `mapStyle.ts` only builds the OpenFreeMap Liberty base (MapTiler Outdoor with a key)
-  and `clearLegacyBaseMapStyle()` drops the old `tracker3d_base_map_style` value so a stored
-  `satellite` choice falls back to Outdoor. OTA-safe: no `android/` or dependency change.
-  Tests: `npm run test:mapstyle`.
+- **Satellite option restored (pre-Satelit HD configuration)** — the Esri World Imagery base,
+  `BaseMapStyle`/`resolveMapStyle`, the `Layers` toggle in `MapView` (Routes/Record) and
+  `ActivityDetail` (Activities, Pro-gated) and `FlyoverMap.setMapStyle` are back exactly as they
+  were before the short-lived Satelit HD rework; the `MapLayerSwitcher` popover, layer
+  persistence and `baseStyle` poster plumbing stay removed. OTA-safe: no `android/` or
+  dependency change. Tests: `npm run test:mapstyle`.
 - **Recording duration when the screen is off** — `src/lib/recordingDuration.ts`
   (`computeElapsedSeconds`, `movingSecondsFromTrack`, `resolveRecordingDurations`). The saved
   duration is `Finish - Start - manualPausedMs`, so auto-pause replayed from the native buffer

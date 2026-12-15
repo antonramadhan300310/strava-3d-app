@@ -7,11 +7,12 @@ type PaintKey = Parameters<MapLibreMap['setPaintProperty']>[1];
 type LayoutKey = Parameters<MapLibreMap['setLayoutProperty']>[1];
 
 export type CleanMapStyleOptions = {
+  isSatellite: boolean;
   /** Enables the topo treatment: amber trails, peak labels and hillshade. */
   sportMode?: ActivityType;
 };
 
-/** Neutral road palette used on the basemap. */
+/** Neutral road palette used on the standard (non-satellite) basemap. */
 const ROAD_CASING = '#CBD5E1';
 const ROAD_MAJOR = '#FFFFFF';
 const ROAD_LOCAL = '#F1F5F9';
@@ -21,6 +22,10 @@ const HIKE_TRAIL = '#D97706';
 const HIKE_TRAIL_WIDTH = 2.6;
 const HIKE_TRAIL_DASH = [2.5, 1.5];
 const HIKE_HILLSHADE_EXAGGERATION = 0.6;
+
+/** Satellite keeps the imagery readable, so roads become thin translucent traces. */
+const SATELLITE_CORE = 'rgba(255, 255, 255, 0.28)';
+const SATELLITE_CASING = 'rgba(13, 17, 18, 0.35)';
 
 const ROAD_TOKENS = [
   'road',
@@ -67,6 +72,7 @@ const APP_LAYER_PREFIXES = [
   'personal-heatmap-',
   'flyover-',
   'live-track',
+  'satellite-',
 ];
 
 type LayerSnapshot = {
@@ -261,7 +267,7 @@ function styleHikeRelief(map: MapLibreMap, layers: LayerSpecification[]): void {
  */
 export function applyCleanAllmovaMapStyle(
   map: MapLibreMap,
-  { sportMode = 'cycling' }: CleanMapStyleOptions = {},
+  { isSatellite, sportMode = 'cycling' }: CleanMapStyleOptions,
 ): void {
   let layers: LayerSpecification[] = [];
   try {
@@ -273,7 +279,7 @@ export function applyCleanAllmovaMapStyle(
   // Undo the previous sport's overrides before applying this one.
   restoreSnapshots(map);
 
-  const hike = sportMode === 'hike';
+  const hike = sportMode === 'hike' && !isSatellite;
 
   for (const layer of layers) {
     if (isAppLayer(layer.id)) continue;
@@ -309,7 +315,13 @@ export function applyCleanAllmovaMapStyle(
         const width = map.getPaintProperty(layer.id, 'line-width') as LineWidth | null | undefined;
         const hasWidth = width !== undefined && width !== null;
 
-        if (casing) {
+        if (isSatellite) {
+          setPaint(map, layer.id, 'line-color', casing ? SATELLITE_CASING : SATELLITE_CORE);
+          setPaint(map, layer.id, 'line-opacity', 1);
+          if (hasWidth) {
+            setPaint(map, layer.id, 'line-width', scaleLineWidth(width, 0.45));
+          }
+        } else if (casing) {
           setPaint(map, layer.id, 'line-color', ROAD_CASING);
           setPaint(map, layer.id, 'line-opacity', 0.65);
         } else {
@@ -319,7 +331,7 @@ export function applyCleanAllmovaMapStyle(
             setPaint(map, layer.id, 'line-width', scaleLineWidth(width, 0.75));
           }
         }
-      } else if (layer.type === 'fill') {
+      } else if (layer.type === 'fill' && !isSatellite) {
         setPaint(map, layer.id, 'fill-color', major ? ROAD_MAJOR : ROAD_LOCAL);
       }
     } catch {
