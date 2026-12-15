@@ -47,6 +47,15 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
    Export ikut berganti. Poster Peta 3D tetap merender Outdoor seperti sebelum rework. Popover
    `MapLayerSwitcher`, persistensi layer, dan plumbing `baseStyle` tidak dikembalikan.
    OTA-safe: tanpa perubahan `android/` dan tanpa dependency baru. Tes: `npm run test:mapstyle`.
+9. **Kilometer Milestone Pop-up adaptif (Live 3D + Video Export)** — `src/lib/routeMilestones.ts`
+   memilih interval dari panjang rute (`<1 km` tanpa pin, `1–5 km` tiap 1 km, `5–20` tiap 2 km,
+   `20–50` tiap 5 km, `≥50` tiap 10 km), menginterpolasi `[lng, lat]` dan `progress` tepat di dalam
+   segmen polyline (bukan vertex terdekat), lalu membuang pin yang `< 150 m` dari finish.
+   `FlyoverMap` memproyeksikan pin aktif dengan `map.project` **tiap frame** ke kapsul gelap
+   bergaris neon (pop-in 0,25 s → tahan 1,2 s → fade 0,3 s) dan melewati titik yang masuk area
+   header/HUD atau kartu statistik; `flyoverExporter.ts` menggambar kapsul yang sama ke kanvas MP4
+   (Feed/Story) memakai `milestonePoints` dari frame capture. OTA-safe: tanpa `android/` dan tanpa
+   dependency baru. Tes: `npm run test:milestones`.
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting
 

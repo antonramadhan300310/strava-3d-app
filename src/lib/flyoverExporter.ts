@@ -16,6 +16,12 @@ import {
   type FlyoverStatsSnapshot,
   type FlyoverTrackStats,
 } from './flyoverStats';
+import {
+  milestonePointInSafeArea,
+  milestonePopupAtProgress,
+  type ActiveMilestonePopup,
+  type RouteMilestone,
+} from './routeMilestones';
 import type { LngLatEle } from './polyline';
 
 export type FlyoverExportFps = 30 | 60;
@@ -154,6 +160,11 @@ export type FlyoverFrameCapture = {
   /** Marker position as a 0–1 fraction of the captured canvas. */
   markerX: number;
   markerY: number;
+  /**
+   * Projected kilometre pins, in the same order as the `milestones` passed to
+   * the exporter, as 0–1 fractions of the captured canvas.
+   */
+  milestonePoints?: Array<{ x: number; y: number }>;
 };
 
 export type ExportFlyoverVideoOptions = {
@@ -166,6 +177,8 @@ export type ExportFlyoverVideoOptions = {
    * it the HUD keeps the static totals.
    */
   track?: LngLatEle[];
+  /** Adaptive kilometre pins; must be the same array the live flyover uses. */
+  milestones?: RouteMilestone[];
   /** Activity duration, used when the track carries no per-point timestamps. */
   trackDurationSeconds?: number;
   /** Draws the ALLMOVA mark on every frame. On by default for every tier. */
@@ -272,6 +285,7 @@ export async function exportFlyoverVideo({
   durationSeconds,
   hud,
   track,
+  milestones,
   trackDurationSeconds,
   watermark = true,
   captureFrame,
@@ -356,6 +370,15 @@ export async function exportFlyoverVideo({
       context.fillStyle = '#0D1112';
       context.fillRect(0, 0, quality.width, quality.height);
       if (frame) drawCapturedFrame(context, frame, quality.width, quality.height);
+      drawMilestoneOnFrame(
+        context,
+        frame,
+        milestones,
+        progress,
+        durationSeconds,
+        quality.width,
+        quality.height,
+      );
       drawHud(context, hud, progress, frameStats, quality.width, quality.height);
       if (watermark) drawVideoWatermark(context, quality.width, quality.height);
 
@@ -492,6 +515,28 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+type CoverRect = { x: number; y: number; width: number; height: number };
+
+/** Aspect-fill (`cover`) placement of the captured map inside the video canvas. */
+function coverRect(
+  frame: FlyoverFrameCapture,
+  width: number,
+  height: number,
+): CoverRect | null {
+  const source = frame.image;
+  if (source.width === 0 || source.height === 0) return null;
+
+  const scale = Math.max(width / source.width, height / source.height);
+  const drawWidth = source.width * scale;
+  const drawHeight = source.height * scale;
+  return {
+    x: (width - drawWidth) / 2,
+    y: (height - drawHeight) / 2,
+    width: drawWidth,
+    height: drawHeight,
+  };
+}
+
 /** Aspect-fill (`cover`) so the 9:16 video is never squashed. */
 function drawCapturedFrame(
   context: CanvasRenderingContext2D,
@@ -499,23 +544,17 @@ function drawCapturedFrame(
   width: number,
   height: number,
 ) {
-  const source = frame.image;
-  if (source.width === 0 || source.height === 0) return;
-
-  const scale = Math.max(width / source.width, height / source.height);
-  const drawWidth = source.width * scale;
-  const drawHeight = source.height * scale;
-  const x = (width - drawWidth) / 2;
-  const y = (height - drawHeight) / 2;
+  const rect = coverRect(frame, width, height);
+  if (!rect) return;
 
   context.imageSmoothingEnabled = true;
   context.imageSmoothingQuality = 'high';
-  context.drawImage(source, x, y, drawWidth, drawHeight);
+  context.drawImage(frame.image, rect.x, rect.y, rect.width, rect.height);
 
   // MapLibre HTML markers live outside the WebGL buffer, so the moving marker
   // is painted here using its projected position in the captured frame.
-  const markerX = x + frame.markerX * drawWidth;
-  const markerY = y + frame.markerY * drawHeight;
+  const markerX = rect.x + frame.markerX * rect.width;
+  const markerY = rect.y + frame.markerY * rect.height;
   const markerScale = width / FLYOVER_EXPORT_WIDTH;
   context.save();
   context.beginPath();
@@ -530,6 +569,114 @@ function drawCapturedFrame(
   context.strokeStyle = '#ffffff';
   context.stroke();
   context.restore();
+}
+
+/** Pill geometry authored at the 720 px export width. */
+const MILESTONE_FONT_SIZE = 30;
+const MILESTONE_PADDING_X = 22;
+const MILESTONE_PADDING_Y = 12;
+const MILESTONE_BORDER_WIDTH = 2.5;
+const MILESTONE_POINTER_WIDTH = 22;
+const MILESTONE_POINTER_HEIGHT = 12;
+/** Keeps the pin clear of the top scrim and the bottom stats card + watermark. */
+const MILESTONE_SAFE_TOP_DESIGN = 360;
+const MILESTONE_SAFE_BOTTOM_DESIGN = 340;
+
+/**
+ * Paints the same dark pill the live flyover shows. `designScale` converts the
+ * 720×1280 design space to the real export resolution, and the pop-up frame
+ * supplies the spring scale, opacity and upward fade drift.
+ */
+function drawMilestonePopup(
+  context: CanvasRenderingContext2D,
+  popup: ActiveMilestonePopup,
+  x: number,
+  y: number,
+  designScale: number,
+) {
+  const scale = designScale * popup.scale;
+  if (scale <= 0) return;
+
+  context.save();
+  context.globalAlpha = Math.min(Math.max(popup.opacity, 0), 1);
+  context.translate(x, y - popup.offsetY * designScale);
+  context.scale(scale, scale);
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+
+  const pillHeight = MILESTONE_FONT_SIZE + MILESTONE_PADDING_Y * 2;
+  const pillBottom = -MILESTONE_POINTER_HEIGHT;
+  const pillTop = pillBottom - pillHeight;
+
+  // Pointer first, so the pill's bottom edge covers its open top.
+  context.beginPath();
+  context.moveTo(-MILESTONE_POINTER_WIDTH / 2, pillBottom);
+  context.lineTo(MILESTONE_POINTER_WIDTH / 2, pillBottom);
+  context.lineTo(0, 0);
+  context.closePath();
+  context.fillStyle = 'rgba(12, 14, 18, 0.85)';
+  context.fill();
+  context.lineWidth = MILESTONE_BORDER_WIDTH;
+  context.strokeStyle = '#B9F51E';
+  context.stroke();
+
+  context.font = font(MILESTONE_FONT_SIZE, 800);
+  const pillWidth =
+    context.measureText(popup.milestone.label).width + MILESTONE_PADDING_X * 2;
+
+  context.shadowColor = 'rgba(0,0,0,0.45)';
+  context.shadowBlur = 18;
+  context.shadowOffsetY = 8;
+  roundedRect(context, -pillWidth / 2, pillTop, pillWidth, pillHeight, pillHeight / 2);
+  context.fillStyle = 'rgba(12, 14, 18, 0.85)';
+  context.fill();
+
+  context.shadowColor = 'transparent';
+  context.shadowBlur = 0;
+  context.shadowOffsetY = 0;
+  context.lineWidth = MILESTONE_BORDER_WIDTH;
+  context.strokeStyle = '#B9F51E';
+  context.stroke();
+
+  context.fillStyle = '#FFFFFF';
+  context.fillText(popup.milestone.label, 0, pillTop + pillHeight / 2);
+  context.restore();
+}
+
+/** Draws the active kilometre pin at its projected point, HUD-safe only. */
+function drawMilestoneOnFrame(
+  context: CanvasRenderingContext2D,
+  frame: FlyoverFrameCapture | null,
+  milestones: RouteMilestone[] | undefined,
+  progress: number,
+  durationSeconds: number,
+  width: number,
+  height: number,
+) {
+  if (!frame?.milestonePoints || !milestones || milestones.length === 0) return;
+
+  const popup = milestonePopupAtProgress(milestones, progress, durationSeconds * 1000);
+  if (!popup) return;
+
+  const point = frame.milestonePoints[popup.index];
+  if (!point) return;
+
+  const rect = coverRect(frame, width, height);
+  if (!rect) return;
+
+  const x = rect.x + point.x * rect.width;
+  const y = rect.y + point.y * rect.height;
+  const designScale = Math.min(width / FLYOVER_EXPORT_WIDTH, height / FLYOVER_EXPORT_HEIGHT);
+
+  const inSafeArea = milestonePointInSafeArea({ x, y }, { width, height }, {
+    top: MILESTONE_SAFE_TOP_DESIGN * designScale,
+    bottom: MILESTONE_SAFE_BOTTOM_DESIGN * designScale,
+    left: HUD_MARGIN * designScale,
+    right: HUD_MARGIN * designScale,
+  });
+  if (!inSafeArea) return;
+
+  drawMilestonePopup(context, popup, x, y, designScale);
 }
 
 function font(size: number, weight: number | string = 600): string {

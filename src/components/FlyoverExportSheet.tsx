@@ -22,6 +22,7 @@ import {
   type FlyoverFrameCapture,
   type FlyoverVideo,
 } from '@/lib/flyoverExporter';
+import type { RouteMilestone } from '@/lib/routeMilestones';
 
 /** Temporary render target; cleared before a new export and on close. */
 const TEMP_FILE = 'flyover_export.mp4';
@@ -32,6 +33,8 @@ type Stage = 'quality' | 'rendering' | 'done' | 'error';
 type Props = {
   activity: ActivityRecord;
   captureFrame: (progress: number) => Promise<FlyoverFrameCapture | null>;
+  /** Same adaptive pins the live flyover shows, so the MP4 matches the preview. */
+  milestones?: RouteMilestone[];
   onClose: () => void;
   onNotice: (message: string) => void;
 };
@@ -39,6 +42,7 @@ type Props = {
 export default function FlyoverExportSheet({
   activity,
   captureFrame,
+  milestones,
   onClose,
   onNotice,
 }: Props) {
@@ -115,6 +119,7 @@ export default function FlyoverExportSheet({
           durationSeconds,
           hud: buildFlyoverExportHud(activity),
           track: activity.coordinates,
+          milestones,
           trackDurationSeconds: activity.durationSeconds,
           watermark: true,
           captureFrame,
