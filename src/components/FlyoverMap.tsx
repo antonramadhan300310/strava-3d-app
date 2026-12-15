@@ -1,6 +1,6 @@
 'use client';
 
-import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
 import maplibregl from 'maplibre-gl';
 import { POSTER_ROUTE_BAND, SHARE_SIZES } from '@/lib/shareCard';
 import { applySky } from '@/lib/mapSky';
@@ -28,6 +28,11 @@ import {
   EXPORT_FRAME_TIMEOUT_MS,
   type FlyoverFrameCapture,
 } from '@/lib/flyoverExporter';
+import {
+  milestonePointInSafeArea,
+  milestonePopupAtProgress,
+  type RouteMilestone,
+} from '@/lib/routeMilestones';
 import 'maplibre-gl/dist/maplibre-gl.css';
 
 export type FlyoverMapStyle = BaseMapStyle;
@@ -67,6 +72,10 @@ const CENTER_SMOOTHING = 4;
 const MAX_FRAME_SECONDS = 0.25;
 /** A scrubber jump larger than this snaps the camera instead of gliding. */
 const SEEK_PROGRESS_THRESHOLD = 0.02;
+/** Header + telemetry HUD, and the stats card + playback controls below. */
+const DEFAULT_MILESTONE_SAFE_AREA = { top: 190, bottom: 320 };
+
+type MilestoneSafeArea = { top: number; bottom: number };
 
 type LineGradient = NonNullable<
   Extract<maplibregl.LayerSpecification, { type: 'line' }>['paint']
@@ -98,12 +107,26 @@ type Props = {
   path: FlyoverPath;
   provider: MapProvider;
   activityType: ActivityType;
+  /** Adaptive kilometre pins; the exporter receives the same array. */
+  milestones?: RouteMilestone[];
+  /** Wall-clock milliseconds of a full 0 → 1 sweep, so the pop-up animates at the playback speed. */
+  progressDurationMs?: number;
+  /** CSS-pixel insets the pop-up must stay out of. */
+  milestoneSafeArea?: MilestoneSafeArea;
 };
 
 const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
-  { path, provider, activityType },
+  {
+    path,
+    provider,
+    activityType,
+    milestones = [],
+    progressDurationMs,
+    milestoneSafeArea = DEFAULT_MILESTONE_SAFE_AREA,
+  },
   ref,
 ) {
+  const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const providerRef = useRef(provider);
@@ -124,10 +147,123 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
   /** Reused export snapshot, so a 1 800-frame render allocates one canvas. */
   const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const pathRef = useRef(path);
+  const milestoneOverlayRef = useRef<HTMLDivElement | null>(null);
+  const milestoneInnerRef = useRef<HTMLDivElement | null>(null);
+  const milestoneLabelRef = useRef<HTMLSpanElement | null>(null);
+  const milestonesRef = useRef(milestones);
+  const progressDurationRef = useRef(progressDurationMs);
+  const milestoneSafeAreaRef = useRef(milestoneSafeArea);
 
   pathRef.current = path;
   providerRef.current = provider;
   activityTypeRef.current = activityType;
+  milestonesRef.current = milestones;
+  progressDurationRef.current = progressDurationMs;
+  milestoneSafeAreaRef.current = milestoneSafeArea;
+
+  /**
+   * Projects the active kilometre pin and moves the HTML pill onto it. Called
+   * every frame so the pill stays glued to the map while the camera turns.
+   */
+  const updateMilestoneOverlay = useCallback((map: maplibregl.Map, progress: number) => {
+    const overlay = milestoneOverlayRef.current;
+    const inner = milestoneInnerRef.current;
+    const label = milestoneLabelRef.current;
+    if (!overlay || !inner || !label) return;
+
+    const popup = milestonePopupAtProgress(
+      milestonesRef.current,
+      progress,
+      progressDurationRef.current ?? 0,
+    );
+    if (!popup) {
+      overlay.style.display = 'none';
+      return;
+    }
+
+    const point = map.project([popup.milestone.lng, popup.milestone.lat]);
+    const { width, height } = map.getCanvas().getBoundingClientRect();
+    if (!milestonePointInSafeArea(point, { width, height }, milestoneSafeAreaRef.current)) {
+      overlay.style.display = 'none';
+      return;
+    }
+
+    label.textContent = popup.milestone.label;
+    overlay.style.display = 'block';
+    overlay.style.opacity = String(popup.opacity);
+    overlay.style.transform = `translate3d(${point.x}px, ${point.y - popup.offsetY}px, 0)`;
+    inner.style.transform = `translate(-50%, -100%) scale(${popup.scale})`;
+  }, []);
+
+  useEffect(() => {
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
+
+    const overlay = document.createElement('div');
+    overlay.setAttribute('aria-hidden', 'true');
+    overlay.style.cssText = [
+      'position:absolute',
+      'left:0',
+      'top:0',
+      'z-index:5',
+      'display:none',
+      'pointer-events:none',
+      'opacity:0',
+      'will-change:transform,opacity',
+    ].join(';');
+
+    const inner = document.createElement('div');
+    inner.style.cssText = [
+      'transform-origin:50% 100%',
+      'display:flex',
+      'flex-direction:column',
+      'align-items:center',
+      'filter:drop-shadow(0 6px 12px rgba(0,0,0,0.45))',
+    ].join(';');
+
+    const pill = document.createElement('div');
+    pill.style.cssText = [
+      'background:rgba(12,14,18,0.85)',
+      'border:1.5px solid #B9F51E',
+      'border-radius:9999px',
+      'padding:5px 12px',
+      'color:#FFFFFF',
+      'font-family:var(--font-plus-jakarta),system-ui,sans-serif',
+      'font-size:14px',
+      'font-weight:800',
+      'letter-spacing:0.04em',
+      'line-height:1',
+      'white-space:nowrap',
+    ].join(';');
+
+    const label = document.createElement('span');
+    pill.appendChild(label);
+
+    const pointer = document.createElement('div');
+    pointer.style.cssText = [
+      'width:0',
+      'height:0',
+      'border-left:7px solid transparent',
+      'border-right:7px solid transparent',
+      'border-top:8px solid rgba(12,14,18,0.85)',
+      'margin-top:-1px',
+    ].join(';');
+
+    inner.append(pill, pointer);
+    overlay.appendChild(inner);
+    wrapper.appendChild(overlay);
+
+    milestoneOverlayRef.current = overlay;
+    milestoneInnerRef.current = inner;
+    milestoneLabelRef.current = label;
+
+    return () => {
+      overlay.remove();
+      milestoneOverlayRef.current = null;
+      milestoneInnerRef.current = null;
+      milestoneLabelRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -213,6 +349,7 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
     lastFrameRef.current = null;
     lastProgressRef.current = null;
     markerRef.current?.setLngLat([start[0], start[1]]);
+    if (milestoneOverlayRef.current) milestoneOverlayRef.current.style.display = 'none';
 
     const apply = () => {
       const base = map.getSource(BASE_SOURCE_ID) as maplibregl.GeoJSONSource | undefined;
@@ -314,6 +451,8 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
           pitch: FLYOVER_PITCH,
           zoom: FLYOVER_ZOOM,
         });
+
+        updateMilestoneOverlay(map, progress);
       },
       flyToStart: () => {
         const map = mapRef.current;
@@ -328,6 +467,7 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
         revealRef.current = 0;
         setRevealProgress(map, 0);
         syncPadding(map, paddingRef, 'follow');
+        if (milestoneOverlayRef.current) milestoneOverlayRef.current.style.display = 'none';
 
         bearingRef.current = initialBearing;
         cameraCenterRef.current = startCenter;
@@ -440,16 +580,28 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
         map.triggerRepaint();
         await waitForRender(map, EXPORT_FRAME_TIMEOUT_MS);
 
+        // The HTML pill is not part of the WebGL buffer; the exporter paints
+        // its own copy onto the frame, so hide the live one while rendering.
+        if (milestoneOverlayRef.current) milestoneOverlayRef.current.style.display = 'none';
+
         const image = copyCanvas(map, false, captureCanvasRef.current);
         if (!image) return null;
         captureCanvasRef.current = image;
 
         const point = map.project(marker);
         const { width, height } = map.getCanvas().getBoundingClientRect();
+        const milestonePoints = milestonesRef.current.map((milestone) => {
+          const projected = map.project([milestone.lng, milestone.lat]);
+          return {
+            x: width > 0 ? projected.x / width : 0.5,
+            y: height > 0 ? projected.y / height : 0.5,
+          };
+        });
         return {
           image,
           markerX: width > 0 ? clamp(point.x / width, 0, 1) : 0.5,
           markerY: height > 0 ? clamp(point.y / height, 0, 1) : 0.5,
+          milestonePoints,
         };
       },
       setMapStyle: (style) => {
@@ -490,7 +642,7 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
   // MapLibre's stylesheet forces `position: relative` on this element, so the
   // height has to come from a positioned parent instead of `absolute inset-0`.
   return (
-    <div className="absolute inset-0">
+    <div ref={wrapperRef} className="absolute inset-0">
       <div ref={containerRef} className="h-full w-full" />
     </div>
   );

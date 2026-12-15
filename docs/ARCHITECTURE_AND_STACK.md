@@ -164,6 +164,11 @@ flowchart TD
   persist sesi, dan pemulihan.
 - **`useFlyoverPlayback.ts`** — driver `requestAnimationFrame`; pembaruan peta tiap frame, state
   React (HUD/scrubber) di-throttle ~16 Hz.
+- **`routeMilestones.ts` + `FlyoverMap`/`flyoverExporter`** — pin kilometer adaptif: interval
+  ditentukan panjang rute, posisi `[lng, lat]`/`progress` diinterpolasi di sepanjang segmen
+  polyline, dan pin `< 150 m` dari finish dibuang. Live 3D memproyeksikan pin aktif tiap frame
+  (`map.project`) ke kapsul HTML; Video Export menggambar kapsul yang sama ke kanvas MP4, jadi
+  pratinjau dan hasil ekspor identik.
 - **`useRouteBuilder.ts` + `routeSegments.ts`** — planner hybrid: `SegmentPlanState` menyimpan
   waypoint, mode per segmen, dan geometri segmen yang sudah dihitung; menambah waypoint hanya
   merencanakan segmen baru (`planRouteSegment`), Undo memotong satu waypoint + satu segmen.

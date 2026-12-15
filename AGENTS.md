@@ -198,6 +198,28 @@ dev server before building, and delete `.next/` before restarting it afterwards.
 - `src/components/FlyoverMap.tsx` — imperative `applyFrame` handle; owns the map, marker,
   base line and progressive-reveal gradient. `captureFrame()` copies the WebGL buffer into a
   detached 2D canvas for the share poster.
+- `src/lib/routeMilestones.ts` — **Adaptive Kilometer Milestone Pop-up**, shared by the live
+  3D flyover and the MP4 export. `milestoneIntervalMeters` picks the spacing from the route
+  length (`<1 km` none, `1–5 km` every 1 km, `5–20` every 2 km, `20–50` every 5 km, `>=50`
+  every 10 km); `buildRouteMilestones(route)` walks the polyline and **linearly interpolates**
+  each pin's `[lng, lat]`, `distanceMeters` and `progress` (0 → 1) inside the segment, and
+  drops a pin that lands within `150 m` of the finish so the finish badge keeps its space.
+  `buildMilestoneRoute` is the standalone cumulative-distance builder for tests;
+  `ActivityDetail` passes its `FlyoverPath` straight in, so the live overlay and the exporter
+  share one array and one set of coordinates. `milestonePopupFrame(elapsedMs)` is the 1.75 s
+  spring (`0.25 s` pop-in `0.5 → 1.08 → 1.0`, `1.2 s` hold, `0.3 s` fade with a 16 px upward
+  drift) and `milestonePopupAtProgress(milestones, progress, msPerProgress)` selects the pin
+  the head just crossed; `msPerProgress` is the full-sweep duration, so playback speed and
+  clip length scale the animation identically. `milestonePointInSafeArea` gates a projected
+  point out of the header/HUD and the bottom stats card.
+  `FlyoverMap` appends one HTML pill (`rgba(12,14,18,0.85)`, `1.5px #B9F51E` border, white
+  bold label, pointer triangle) to its wrapper and re-projects the active pin with
+  `map.project` on **every** `applyFrame`, so it sticks to the map while the 3D camera turns;
+  the overlay freezes on pause and follows scrubbing/replay because it is derived from
+  `progress`. `captureProgressFrame` returns the projected pins (`milestonePoints`) and
+  `flyoverExporter.ts` paints the same pill onto the video canvas at the cover-scaled
+  position (`720×1280` design space, HUD-safe), so Feed/Story exports match the preview.
+  Tests: `npm run test:milestones`.
 - `src/lib/heatmapCache.ts` — splits every track into ~11 m `segmentKey` buckets and sums how
   often each one was ridden into a `weight` property.
 - `src/lib/heatmapRenderer.ts` — paint for the three heatmap layers: charcoal `casing`
@@ -419,6 +441,7 @@ npm run test:route          # hybrid per-segment routing, smart fallback, 3D dis
 npm run test:duration       # pocket-screen elapsed/moving duration (scripts/recording-duration.test.mjs)
 npm run test:flyover        # progressive video HUD stats + smoothed speed (scripts/flyover-stats.test.mjs)
 npm run test:mapstyle       # Esri satellite hybrid, MapTiler URLs, cached/offline style, road/hike paint (scripts/map-style.test.mjs)
+npm run test:milestones     # adaptive km intervals, polyline interpolation, pop-up spring/fade, safe area (scripts/route-milestones.test.mjs)
 npm test                    # all of the above
 ```
 
@@ -517,6 +540,12 @@ Recently shipped and stable on `main`:
   distance/gain/duration plus a 5-segment smoothed instantaneous speed; `flyoverExporter.ts`
   redraws the HUD cells at every `progress` (0 → 1) and wraps the top-right lockup in a
   semi-transparent dark pill (`rgba(12,14,18,0.78)` + `rgba(255,255,255,0.14)` border).
+- **Adaptive Kilometer Milestone Pop-up (Live 3D + Video Export)** — `src/lib/routeMilestones.ts`
+  derives 1/2/5/10 km pins from the route length with exact polyline interpolation and a 150 m
+  finish clearance; `FlyoverMap` re-projects the active pin every frame into a dark neon-edged
+  pill (0.25 s spring, 1.2 s hold, 0.3 s fade, safe-area gated) and `flyoverExporter.ts` paints
+  the same pill into the MP4 frames for Feed/Story. OTA-safe: no `android/` or dependency change.
+  Tests: `npm run test:milestones`.
 - **Transparent sticker sport icons** — `shareCard.ts` `drawSportIcon` draws all four sports as
   one uniform monoline outline family (64×64 grid, `lineCap`/`lineJoin` round, no filled blocks,
   main stroke 4 / detail 2.6): a cyclist on a two-wheel frame, a forward-leaning runner with three

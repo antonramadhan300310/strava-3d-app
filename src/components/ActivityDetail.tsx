@@ -35,7 +35,7 @@ import VirtualPowerCard from '@/components/VirtualPowerCard';
 import AthleteProfileSheet from '@/components/AthleteProfileSheet';
 import ProPaywallSheet from '@/components/ProPaywallSheet';
 import { useAuth } from '@/context/AuthContext';
-import { useFlyoverPlayback } from '@/hooks/useFlyoverPlayback';
+import { flyoverDurationMs, useFlyoverPlayback } from '@/hooks/useFlyoverPlayback';
 import type { ActivityRecord } from '@/lib/activity';
 import {
   computeGAP,
@@ -49,6 +49,7 @@ import {
   type PersonalRecordEntry,
 } from '@/lib/activityAnalytics';
 import { buildFlyoverPath, type FlyoverSample } from '@/lib/flyover';
+import { buildRouteMilestones } from '@/lib/routeMilestones';
 import {
   averageSpeedKmh,
   formatDistanceKm,
@@ -215,6 +216,22 @@ export default function ActivityDetail({
   // The export sheet holds on to these callbacks, so they must stay stable.
   const playbackRef = useRef(playback);
   playbackRef.current = playback;
+
+  // One array feeds the live overlay and the MP4 exporter, so both surfaces
+  // place the pins at identical coordinates and progress.
+  const milestones = useMemo(() => (path ? buildRouteMilestones(path) : []), [path]);
+  const progressDurationMs = useMemo(
+    () => (path ? flyoverDurationMs(path.totalMeters) / playback.speed : undefined),
+    [path, playback.speed],
+  );
+  // The pop-up must not cover the header/HUD or the stats card. The card is
+  // roughly 46vh tall plus its tab bar and controls, so the bottom inset is
+  // derived from the viewport; clean mode hides the card entirely.
+  const milestoneSafeArea = useMemo(() => {
+    if (cleanMode) return { top: 150, bottom: 24 };
+    const viewportHeight = typeof window === 'undefined' ? 844 : window.innerHeight;
+    return { top: 190, bottom: Math.round(viewportHeight * 0.62) };
+  }, [cleanMode]);
 
   /** Drives the map to one export frame; the exporter owns the timing. */
   const captureExportFrame = useCallback(
@@ -383,7 +400,15 @@ export default function ActivityDetail({
 
   return (
     <section className="absolute inset-0 z-30 bg-[#0D1112]">
-      <FlyoverMap ref={mapRef} path={path} provider={provider} activityType={activity.activityType} />
+      <FlyoverMap
+        ref={mapRef}
+        path={path}
+        provider={provider}
+        activityType={activity.activityType}
+        milestones={milestones}
+        progressDurationMs={progressDurationMs}
+        milestoneSafeArea={milestoneSafeArea}
+      />
 
       {/* In clean mode a tap anywhere on the map brings the controls back. */}
       {cleanMode && (
@@ -812,6 +837,7 @@ export default function ActivityDetail({
         <FlyoverExportSheet
           activity={activity}
           captureFrame={captureExportFrame}
+          milestones={milestones}
           onClose={closeExport}
           onNotice={onNotice}
         />
