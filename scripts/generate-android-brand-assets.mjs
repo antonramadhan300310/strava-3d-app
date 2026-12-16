@@ -1,16 +1,28 @@
 #!/usr/bin/env node
 /**
- * Rasterises the ALLMOVA mark into the Android launcher/splash PNGs.
+ * Rasterises the ALLMOVA mark into the Android launcher/splash PNGs and writes
+ * the Android 13 monochrome (themed-icon) vector.
  *
  * The geometry below mirrors `ALLMOVA_MARK_*` in `src/lib/allmovaBrand.ts`;
- * keep the two in sync. The script is dependency-free (zlib + a small scanline
- * rasteriser) so it runs in CI without adding a package.
+ * keep the two in sync (`npm run test:icons` fails when they drift). The script
+ * is dependency-free (zlib + a small scanline rasteriser) so it runs in CI
+ * without adding a package.
+ *
+ * Launcher layers:
+ *   mipmap-{mdpi..xxxhdpi}/ic_launcher.png          legacy tile, mark + charcoal
+ *   mipmap-{mdpi..xxxhdpi}/ic_launcher_round.png    legacy round tile
+ *   mipmap-{mdpi..xxxhdpi}/ic_launcher_foreground.png  108 dp adaptive layer
+ *   drawable/ic_launcher_monochrome.xml             Android 13 themed layer
+ *
+ * The adaptive foreground lives only in the density buckets: a bitmap inside an
+ * `anydpi` folder is stored with `DENSITY_ANY` and drawn at ~0.6 % scale, which
+ * left the launcher showing the charcoal tile with no mark at all.
  *
  *   node scripts/generate-android-brand-assets.mjs
  */
 
 import { deflateSync } from 'node:zlib';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -95,6 +107,35 @@ function parsePath(d) {
     }
   }
   return polygons.filter((p) => p.length >= 3);
+}
+
+/**
+ * Largest distance from the content-box centre to a painted vertex, in 512-unit
+ * brand space. Adaptive-icon layers are cropped by a mask, so this *radius*
+ * (not the box) decides how large the mark may be.
+ */
+const MARK_RADIUS = (() => {
+  const centre = { x: CONTENT.x + CONTENT.width / 2, y: CONTENT.y + CONTENT.height / 2 };
+  let radius = 0;
+  for (const path of [...LIME_PATHS, ...WHITE_PATHS]) {
+    for (const polygon of parsePath(path)) {
+      for (const point of polygon) {
+        radius = Math.max(radius, Math.hypot(point.x - centre.x, point.y - centre.y));
+      }
+    }
+  }
+  return radius;
+})();
+
+/**
+ * Adaptive-icon foreground box: the mark centred in a `ratio` fraction of the
+ * 108 dp canvas (0.64 ≈ the 66–72 dp safe zone), never clipped by a round mask.
+ */
+function adaptiveForegroundBox(size, ratio = 0.64) {
+  const scale = (size * ratio) / 2 / MARK_RADIUS;
+  const width = CONTENT.width * scale;
+  const height = CONTENT.height * scale;
+  return { x: (size - width) / 2, y: (size - height) / 2, width, height, scale };
 }
 
 /* ------------------------------------------------------------- rasteriser */
@@ -352,31 +393,48 @@ for (const [density, factor] of Object.entries(DENSITIES)) {
   });
   write(join(RES, `mipmap-${density}/ic_launcher_round.png`), size, size, round);
 
-  // Adaptive foreground layer: 108 dp canvas, artwork inside the 66 dp safe circle.
+  // Adaptive foreground layer: 108 dp canvas, mark centred inside the safe zone.
   const foreground = Math.round(108 * factor);
   const layer = newCanvas(foreground, foreground, null);
-  const markWidth = foreground * (66 / 108);
-  drawMark(layer, foreground, foreground, {
-    x: (foreground - markWidth) / 2,
-    y: (foreground - (markWidth * CONTENT.height) / CONTENT.width) / 2,
-    width: markWidth,
-    height: (markWidth * CONTENT.height) / CONTENT.width,
-  });
+  drawMark(layer, foreground, foreground, adaptiveForegroundBox(foreground));
   write(join(RES, `mipmap-${density}/ic_launcher_foreground.png`), foreground, foreground, layer);
 }
 
-// The anydpi-v26 slot ships the same 432 px foreground; keep it in sync.
+/**
+ * Bitmaps must never live in an `anydpi` folder: aapt stores them with
+ * `DENSITY_ANY` (0xFFFE), the loader feeds that to `BitmapFactory.inDensity`
+ * and the mark is drawn at ~0.6% scale — a blank tile with a lime smudge.
+ * The density buckets above are the only foreground sources.
+ */
+rmSync(join(RES, 'mipmap-anydpi-v26/ic_launcher_foreground.png'), { force: true });
+
+/** Android 13+ themed icon: the same four paths, flat white, same scale as the PNG. */
 {
-  const size = 432;
-  const layer = newCanvas(size, size, null);
-  const markWidth = size * (66 / 108);
-  drawMark(layer, size, size, {
-    x: (size - markWidth) / 2,
-    y: (size - (markWidth * CONTENT.height) / CONTENT.width) / 2,
-    width: markWidth,
-    height: (markWidth * CONTENT.height) / CONTENT.width,
-  });
-  write(join(RES, 'mipmap-anydpi-v26/ic_launcher_foreground.png'), size, size, layer);
+  const box = adaptiveForegroundBox(108);
+  const translateX = box.x - CONTENT.x * box.scale;
+  const translateY = box.y - CONTENT.y * box.scale;
+  const paths = [...LIME_PATHS, ...WHITE_PATHS]
+    .map((d) => `        <path\n            android:fillColor="#FFFFFF"\n            android:pathData="${d}" />`)
+    .join('\n');
+  const xml = `<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated by scripts/generate-android-brand-assets.mjs — do not edit by hand.
+     Android 13+ themed-icon layer: flat white mark, tinted by the system. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="${box.scale.toFixed(8)}"
+        android:scaleY="${box.scale.toFixed(8)}"
+        android:translateX="${translateX.toFixed(6)}"
+        android:translateY="${translateY.toFixed(6)}">
+${paths}
+    </group>
+</vector>
+`;
+  writeFileSync(join(RES, 'drawable/ic_launcher_monochrome.xml'), xml);
+  console.log(`  drawable/ic_launcher_monochrome.xml (mark ${box.width.toFixed(1)}×${box.height.toFixed(1)} dp)`);
 }
 
 /** Native splash: charcoal canvas + centred mark, cropped safely by CENTER_CROP. */

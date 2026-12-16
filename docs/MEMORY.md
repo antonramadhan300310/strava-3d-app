@@ -68,13 +68,18 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     kanvas yang sama, sehingga UI dan hasil ekspor tidak bisa berbeda. `src/app/icon.svg` memakai
     mark baru di tile charcoal. OTA-safe: tanpa perubahan `android/` dan tanpa dependency baru.
 11. **Branding ALLMOVA Tahap 2 — Launcher & Native Splash Android** — ikon adaptif
-    `mipmap-anydpi-v26/ic_launcher(.round).xml` kini menumpuk `@drawable/ic_launcher_background`
-    (charcoal `#0D1112` + garis kontur lime sangat tipis) dengan `@mipmap/ic_launcher_foreground`
-    (mark "A" di dalam safe zone 66 dp, tanpa tagline/bingkai neon) dan layer
-    `@drawable/ic_launcher_monochrome` untuk ikon tema Android 13. Seluruh PNG `mipmap-*`
+    `mipmap-anydpi-v26/ic_launcher(.round).xml` menumpuk `@color/ic_launcher_background`
+    (`#0D1112` solid) dengan `@mipmap/ic_launcher_foreground` (mark "A" transparan pada kanvas
+    108 dp, ukurannya dihitung dari **radius** piksel tergambar agar pas ~64 % kanvas sehingga
+    tidak terpotong mask bulat/squircle, tanpa tagline/bingkai neon) dan layer
+    `@drawable/ic_launcher_monochrome` untuk ikon tema Android 13 (vektor datar yang ditulis
+    generator dengan skala identik dengan PNG). Seluruh PNG `mipmap-*`
     (`ic_launcher`, `ic_launcher_round`, `ic_launcher_foreground`) diregenerasi oleh
     `scripts/generate-android-brand-assets.mjs` (Node tanpa dependency, memakai geometri
-    `allmovaBrand.ts`). Native splash: `drawable*/splash.png` (1080×1920 + port/land) berisi latar
+    `allmovaBrand.ts`). **Tidak ada** bitmap `ic_launcher_foreground` di `mipmap-anydpi-v26`
+    (lihat tabel di bawah: `DENSITY_ANY` membuatnya tak terlihat) dan tidak ada
+    `drawable*/ic_launcher_foreground.xml` yang menutupi PNG. Verifikasi: `npm run test:icons`.
+    Native splash: `drawable*/splash.png` (1080×1920 + port/land) berisi latar
     `#0D1112` dan mark di tengah; `values-v31/styles.xml` menyetel `windowSplashScreenBackground`
     dan `windowSplashScreenAnimatedIcon` (`@drawable/splash_icon`) untuk Android 12+, dan
     `AppTheme.NoActionBar` memakai `android:windowBackground` charcoal agar tidak ada kedipan
@@ -94,6 +99,7 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
 | Peta hitam setelah render | MapLibre CSS memaksa `position: relative` | `FlyoverMap` menaruh div `h-full w-full` di dalam wrapper ber-posisi. |
 | Poster flyover blank di Android | WebGL buffer dibersihkan tiap frame | `preserveDrawingBuffer: true`. |
 | OTA gagal "Checksum required" | capgo 6.53.0 menolak unduh tanpa SHA-256 | `version.json` memuat `checksum`; `downloadOtaBundle` menurunkan checksum dari zip bila manifest lama. |
+| Ikon launcher hanya latar gelap + pendaran, huruf "A" hilang | Bitmap `ic_launcher_foreground.png` diletakkan di `mipmap-anydpi-v26` → aapt menyimpannya dengan **`DENSITY_ANY` (0xFFFE)** dan loader memakai nilai itu sebagai `BitmapFactory.inDensity`, jadi mark digambar ~0,6 % ukuran | Foreground **hanya** di `mipmap-{mdpi…xxxhdpi}`; `anydpi-v26` khusus XML adaptive-icon. `npm run test:icons` menolak bitmap di `anydpi` dan memeriksa mark benar-benar tergambar di tengah. |
 
 **Aturan proses:** bila PR menyentuh `android/`, **wajib** jalankan
 `./gradlew compileReleaseJavaWithJavac` sebelum membuka PR agar Java terkompilasi. Perubahan yang
