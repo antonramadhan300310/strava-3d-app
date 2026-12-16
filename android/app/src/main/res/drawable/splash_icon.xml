@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ splash icon: 288 dp canvas, artwork inside the 192 dp visible circle.
+     Paths are pre-transformed from the 512-unit brand viewBox so the gradients and
+     the geometry share one coordinate space (no group transform). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <path android:pathData="M 74.483 173.793 L 129.655 87.724 Q 134.069 81.103 141.131 81.103 L 153.931 81.103 L 180.414 122.593 L 160.552 122.593 L 142.014 98.317 L 100.966 173.793 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="180.414"
+                android:endY="173.793"
+                android:startX="74.483"
+                android:startY="81.103"
+                android:type="linear">
+                <item android:color="#D5FF24" android:offset="0.0" />
+                <item android:color="#69D900" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M 48.000 206.897 C 85.517 160.552 134.069 140.690 222.345 125.241 C 233.379 123.476 240.000 127.448 227.641 133.186 C 151.724 153.931 103.172 173.793 87.724 206.897 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="240.000"
+                android:endY="206.897"
+                android:startX="48.000"
+                android:startY="123.476"
+                android:type="linear">
+                <item android:color="#D5FF24" android:offset="0.0" />
+                <item android:color="#69D900" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M 98.759 206.897 L 137.600 164.966 L 153.931 182.621 L 136.276 206.897 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="98.759"
+                android:endY="206.897"
+                android:startX="98.759"
+                android:startY="164.966"
+                android:type="linear">
+                <item android:color="#FFFFFF" android:offset="0.0" />
+                <item android:color="#D9E0E2" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M 156.138 151.724 L 200.276 206.897 L 176.000 206.897 L 147.310 169.379 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="147.310"
+                android:endY="206.897"
+                android:startX="147.310"
+                android:startY="151.724"
+                android:type="linear">
+                <item android:color="#FFFFFF" android:offset="0.0" />
+                <item android:color="#D9E0E2" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

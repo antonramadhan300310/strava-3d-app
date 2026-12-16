@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- ALLMOVA charcoal: native splash, launcher background and window background. -->
+    <color name="allmova_charcoal">#0D1112</color>
+    <color name="allmova_lime">#B9F51E</color>
     <color name="colorPrimary">#0D1112</color>
     <color name="colorPrimaryDark">#0D1112</color>
     <color name="colorAccent">#B9F51E</color>
