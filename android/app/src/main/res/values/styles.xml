@@ -13,6 +13,8 @@
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
+        <!-- Charcoal window so the WebView's first paint never flashes white. -->
+        <item name="android:windowBackground">@color/allmova_charcoal</item>
     </style>
 
 

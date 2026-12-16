@@ -67,6 +67,19 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     Peta 3D (`shareCard.ts` → `drawWatermark`), Stiker Transparan, dan Video Export memakai helper
     kanvas yang sama, sehingga UI dan hasil ekspor tidak bisa berbeda. `src/app/icon.svg` memakai
     mark baru di tile charcoal. OTA-safe: tanpa perubahan `android/` dan tanpa dependency baru.
+11. **Branding ALLMOVA Tahap 2 — Launcher & Native Splash Android** — ikon adaptif
+    `mipmap-anydpi-v26/ic_launcher(.round).xml` kini menumpuk `@drawable/ic_launcher_background`
+    (charcoal `#0D1112` + garis kontur lime sangat tipis) dengan `@mipmap/ic_launcher_foreground`
+    (mark "A" di dalam safe zone 66 dp, tanpa tagline/bingkai neon) dan layer
+    `@drawable/ic_launcher_monochrome` untuk ikon tema Android 13. Seluruh PNG `mipmap-*`
+    (`ic_launcher`, `ic_launcher_round`, `ic_launcher_foreground`) diregenerasi oleh
+    `scripts/generate-android-brand-assets.mjs` (Node tanpa dependency, memakai geometri
+    `allmovaBrand.ts`). Native splash: `drawable*/splash.png` (1080×1920 + port/land) berisi latar
+    `#0D1112` dan mark di tengah; `values-v31/styles.xml` menyetel `windowSplashScreenBackground`
+    dan `windowSplashScreenAnimatedIcon` (`@drawable/splash_icon`) untuk Android 12+, dan
+    `AppTheme.NoActionBar` memakai `android:windowBackground` charcoal agar tidak ada kedipan
+    putih. `capacitor.config.ts` tetap `backgroundColor: '#0D1112'`. **Wajib build APK baru**
+    (bukan OTA).
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting
 
