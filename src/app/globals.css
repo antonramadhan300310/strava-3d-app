@@ -32,3 +32,25 @@ body {
   background-color: var(--allmova-lime);
   color: var(--allmova-charcoal);
 }
+
+/* Indeterminate bar under the ALLMOVA logo while a bundle or session loads. */
+@keyframes allmova-splash-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(310%);
+  }
+}
+
+.allmova-splash-bar {
+  animation: allmova-splash-slide 1.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .allmova-splash-bar {
+    width: 100%;
+    animation: none;
+    opacity: 0.6;
+  }
+}

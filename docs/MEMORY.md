@@ -56,6 +56,17 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
    header/HUD atau kartu statistik; `flyoverExporter.ts` menggambar kapsul yang sama ke kanvas MP4
    (Feed/Story) memakai `milestonePoints` dari frame capture. OTA-safe: tanpa `android/` dan tanpa
    dependency baru. Tes: `npm run test:milestones`.
+10. **Logo ALLMOVA baru + Loading Screen bermerek** — `src/lib/allmovaBrand.ts` menjadi satu sumber
+    identitas: gradien lime `#D5FF24 → #69D900`, gradien putih `#FFFFFF → #D9E0E2`, empat path
+    mark, geometri wordmark `ΛLLMOVA`, helper SVG/data-URL, serta `drawAllmovaLogoOnCanvas` /
+    `drawAllmovaMarkOnCanvas`. `src/components/AllmovaLogo.tsx` merender varian `full`, `compact`,
+    dan `icon-only` dari geometri yang sama; `AllmovaSplash.tsx` dipakai sebagai fallback
+    `next/dynamic` di `src/app/page.tsx` dan splash pemulihan sesi di `AppShell`, sementara
+    `BootSplash.tsx` dirender di `layout.tsx` agar paint pertama static export langsung bermerek
+    (sinyal `allmova:app-ready` dari `AppShell` + fallback 8 detik). Watermark Poster
+    Peta 3D (`shareCard.ts` → `drawWatermark`), Stiker Transparan, dan Video Export memakai helper
+    kanvas yang sama, sehingga UI dan hasil ekspor tidak bisa berbeda. `src/app/icon.svg` memakai
+    mark baru di tile charcoal. OTA-safe: tanpa perubahan `android/` dan tanpa dependency baru.
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting
 

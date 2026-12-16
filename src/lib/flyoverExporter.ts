@@ -1,5 +1,5 @@
 import { Muxer, StreamTarget } from 'mp4-muxer';
-import { allmovaFontStack, drawAllmovaLogoOnCanvas } from '@/components/AllmovaLogo';
+import { allmovaFontStack, drawAllmovaLogoOnCanvas } from './allmovaBrand';
 import { watermarkMetrics } from './shareCard';
 import { formatActivityDate, type ActivityRecord } from './activity';
 import {
