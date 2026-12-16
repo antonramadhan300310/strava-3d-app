@@ -394,20 +394,24 @@ dev server before building, and delete `.next/` before restarting it afterwards.
 
 - Android branding (`android/app/src/main/res/`) — the launcher and splash read the same ALLMOVA
   mark as `allmovaBrand.ts`, without the tagline and without an outer neon frame so round/squircle
-  masks cannot clip it. `mipmap-anydpi-v26/ic_launcher*.xml` stack
-  `@drawable/ic_launcher_background` (charcoal `#0D1112` + faint lime contour lines) under
-  `@mipmap/ic_launcher_foreground` (mark inside the 66 dp adaptive safe zone) and a flat
+  masks cannot clip it. `mipmap-anydpi-v26/ic_launcher*.xml` stack `@color/ic_launcher_background`
+  (solid `#0D1112`) under `@mipmap/ic_launcher_foreground` (transparent 108 dp layer, mark sized by
+  its painted *radius* to 64 % of the canvas so no mask clips it) and a flat
   `@drawable/ic_launcher_monochrome` for Android 13 themed icons; every `mipmap-{mdpi…xxxhdpi}`
-  holds regenerated `ic_launcher`, `ic_launcher_round` and `ic_launcher_foreground` PNGs, and
-  `drawable-v24/ic_launcher_foreground.xml` / `drawable/splash_icon.xml` are the vector masters.
+  holds regenerated `ic_launcher`, `ic_launcher_round` and `ic_launcher_foreground` PNGs.
+  `drawable/splash_icon.xml` is the Android 12 splash vector. There is deliberately **no**
+  `ic_launcher_foreground` bitmap in `mipmap-anydpi-v26` and no `drawable*/ic_launcher_foreground.xml`:
+  the former is invisible (see Gotchas), the latter shadows the PNGs.
   The native splash is charcoal + centred mark: `drawable*/splash.png` (1080×1920 plus port/land
   densities) for pre-12, and `values-v31/styles.xml` sets `windowSplashScreenBackground`
   `@color/allmova_charcoal` + `windowSplashScreenAnimatedIcon` `@drawable/splash_icon` for the
   Android 12+ SplashScreen API. `AppTheme.NoActionBar` also sets a charcoal `windowBackground`,
   so the WebView's first paint cannot flash white, and `capacitor.config.ts` keeps
-  `SplashScreen.backgroundColor: '#0D1112'`. Regenerate the PNGs with
+  `SplashScreen.backgroundColor: '#0D1112'`. Regenerate the PNGs **and** the monochrome vector with
   `npm run brand:android` (`scripts/generate-android-brand-assets.mjs`, dependency-free; mirrors
-  the brand geometry). Any change here needs a new APK, not an OTA bundle.
+  the brand geometry). `npm run test:icons` decodes the shipped PNGs and fails if the mark is
+  missing, off-centre, clipped or out of sync with the vector. Any change here needs a new APK,
+  not an OTA bundle.
 - `android/app/src/main/java/com/allmova/app/AllmovaTrackingService.java` — foreground
   service (`allmova_tracking_channel`, id 1001) that holds a `PARTIAL_WAKE_LOCK` while a
   recording runs **and** owns a Google `FusedLocationProviderClient`
@@ -486,6 +490,7 @@ npm run test:route          # hybrid per-segment routing, smart fallback, 3D dis
 npm run test:duration       # pocket-screen elapsed/moving duration (scripts/recording-duration.test.mjs)
 npm run test:flyover        # progressive video HUD stats + smoothed speed (scripts/flyover-stats.test.mjs)
 npm run test:mapstyle       # Esri satellite hybrid, MapTiler URLs, cached/offline style, road/hike paint (scripts/map-style.test.mjs)
+npm run test:icons          # launcher PNGs: A present/centred/unclipped, no anydpi bitmap, monochrome parity (scripts/android-icons.test.mjs)
 npm run test:milestones     # adaptive km intervals, polyline interpolation, pop-up spring/fade, safe area (scripts/route-milestones.test.mjs)
 npm test                    # all of the above
 ```
@@ -524,6 +529,12 @@ transpiled copy in `/tmp`, so the harness pins that specifier to `import.meta.re
 - Android 14 throws when a `location` foreground service starts without the runtime location
   permission, so `AllmovaTrackingPlugin` requests it (and `POST_NOTIFICATIONS` on API 33+)
   before `ContextCompat.startForegroundService`.
+- Never put a bitmap in an `anydpi`/`anydpi-v26` folder. aapt2 registers it with density
+  `ANY` (0xFFFE) and the config beats every density bucket on API 26+, but the loader feeds
+  that value to `BitmapFactory.inDensity`, so the image is drawn at ~deviceDpi/65534 of its
+  size — the launcher showed the charcoal tile with a 2 px lime smudge instead of the "A".
+  Adaptive foregrounds belong in `mipmap-{mdpi…xxxhdpi}`; `anydpi-v26` holds only the
+  adaptive-icon XML. `npm run test:icons` fails if a bitmap reappears there.
 
 - MapLibre's CSS sets `position: relative` on its container, which defeats `absolute inset-0`.
   `FlyoverMap` nests a `h-full w-full` div inside a positioned wrapper; keep that structure.
