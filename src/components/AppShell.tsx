@@ -1,8 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
-import AllmovaLogo from '@/components/AllmovaLogo';
+import AllmovaSplash from '@/components/AllmovaSplash';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { AnnouncementsProvider } from '@/context/AnnouncementsContext';
 import { GuideRouteProvider, useGuideRoute } from '@/context/GuideRouteContext';
@@ -45,7 +44,11 @@ const NOTICE_MS = 3000;
 // Runs while the bundle is parsed, before React renders: capgo rolls a freshly
 // applied bundle back when the ready signal never arrives, so a crash in any
 // screen below must not be able to swallow it.
-if (typeof window !== 'undefined' && isNativeApp()) void notifyAppReady();
+if (typeof window !== 'undefined') {
+  (window as Window & { __allmovaAppReady?: boolean }).__allmovaAppReady = true;
+  window.dispatchEvent(new Event('allmova:app-ready'));
+  if (isNativeApp()) void notifyAppReady();
+}
 
 export default function AppShell() {
   return (
@@ -74,13 +77,7 @@ function AuthGate() {
 }
 
 function SplashScreen() {
-  return (
-    <main className="flex h-dvh w-full flex-col items-center justify-center gap-3 bg-[#0D1112] text-slate-100">
-      <AllmovaLogo variant="full" className="h-24 w-auto" />
-      <Loader2 size={18} className="animate-spin text-[#B9F51E]" />
-      <p className="text-[11px] text-slate-400">Memuat sesi…</p>
-    </main>
-  );
+  return <AllmovaSplash message="Memuat sesi…" />;
 }
 
 function TrackerApp() {

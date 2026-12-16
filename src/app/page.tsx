@@ -1,10 +1,11 @@
 'use client';
 
 import dynamic from 'next/dynamic';
+import AllmovaSplash from '@/components/AllmovaSplash';
 
 const AppShell = dynamic(() => import('@/components/AppShell'), {
   ssr: false,
-  loading: () => <div className="h-dvh w-full bg-[#0D1112]" />,
+  loading: () => <AllmovaSplash />,
 });
 
 export default function Home() {

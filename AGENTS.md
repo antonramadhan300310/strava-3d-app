@@ -24,6 +24,21 @@ dev server before building, and delete `.next/` before restarting it afterwards.
 
 ## Architecture
 
+- `src/lib/allmovaBrand.ts` + `src/components/AllmovaLogo.tsx` — the single source of the ALLMOVA
+  identity. `allmovaBrand.ts` owns the lime `#D5FF24 → #69D900` and white `#FFFFFF → #D9E0E2`
+  gradients, the four mark paths, the `ΛLLMOVA` wordmark geometry, `allmovaMarkSvg` /
+  `allmovaMarkDataUrl`, and `drawAllmovaLogoOnCanvas` / `drawAllmovaMarkOnCanvas`. The React
+  component exposes `full`, `compact` and `icon-only` variants; every screen (auth, activities
+  header, share sheet) and every export (poster watermark, transparent sticker, MP4 watermark)
+  reads the same geometry, so the logo cannot drift between UI and canvas. `src/app/icon.svg` is
+  the same mark on the charcoal tile. OTA-safe: SVG/Canvas only, no `android/` or dependency change.
+- `src/components/AllmovaSplash.tsx` + `src/components/BootSplash.tsx` — branded loading screen
+  (new logo + indeterminate lime bar + Indonesian status). `BootSplash` is server-rendered in
+  `layout.tsx` so the static export's first paint is branded; `AppShell` sets
+  `window.__allmovaAppReady` and dispatches `allmova:app-ready` at module load, and `BootSplash`
+  also has an 8 s fallback so a failed bundle cannot trap the user. `AllmovaSplash` is reused by
+  the `next/dynamic` fallback in `src/app/page.tsx` and by `AppShell`'s `SplashScreen` while the
+  auth session restores.
 - `src/components/AppShell.tsx` — tab state and overlay composition (`routes`, `record`,
   `activities`). The map stays mounted across tabs; `active` only toggles its interactivity.
 - `src/lib/flyover.ts` — turf-based route maths: `buildFlyoverPath`, `pointAt`,
@@ -531,6 +546,12 @@ The product/technical documentation lives in `docs/` and is kept in sync with `m
 
 Recently shipped and stable on `main`:
 
+- **New ALLMOVA brand logo + branded loading screen** — `src/lib/allmovaBrand.ts` is the single
+  source of the mark (lime `#D5FF24 → #69D900`, white `#FFFFFF → #D9E0E2`), the SVG/data-URL
+  helpers and the canvas drawing used by the poster watermark, transparent stickers and MP4
+  export. `AllmovaLogo` renders `full` / `compact` / `icon-only` from the same paths, `AllmovaSplash`
+  is the web boot/session loading screen, and `src/app/icon.svg` carries the mark. OTA-safe: no
+  `android/` or dependency change.
 - **Unified flyover action FAB** — the `Simpan Peta Offline Rute Ini` and `Export MP4 (Beta)`
   pills are gone; `FlyoverQuickActions.tsx` puts one circular More-actions FAB in the top-right
   row (with Layer/Rapikan/Ikuti Rute) and opens a dark-glass popover with **Export Video (MP4)**

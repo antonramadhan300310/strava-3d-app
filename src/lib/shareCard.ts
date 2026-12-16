@@ -1,4 +1,8 @@
-import { allmovaFontStack, drawAllmovaLogoOnCanvas } from '@/components/AllmovaLogo';
+import {
+  ALLMOVA_COMPACT_BOX,
+  allmovaFontStack,
+  drawAllmovaLogoOnCanvas,
+} from './allmovaBrand';
 import { formatActivityDate, type ActivityRecord } from './activity';
 import {
   averageSpeedKmh,
@@ -75,8 +79,8 @@ const STICKER_SHADOW_OFFSET_Y = 2;
  */
 export const WATERMARK_WIDTH_RATIO = 0.18;
 
-const LOGO_BOX_WIDTH = 280;
-const LOGO_BOX_HEIGHT = 64;
+const LOGO_BOX_WIDTH = ALLMOVA_COMPACT_BOX.width;
+const LOGO_BOX_HEIGHT = ALLMOVA_COMPACT_BOX.height;
 
 /** Shared watermark geometry for the poster, the stickers and the MP4 export. */
 export function watermarkMetrics(width: number) {
@@ -465,8 +469,8 @@ function elevationProfile(
 
 /** Logo lockup width for stickers: slimmer than the poster watermark. */
 const STICKER_LOGO_WIDTH_RATIO = 0.21;
-const STICKER_LOGO_BOX_WIDTH = 280;
-const STICKER_LOGO_BOX_HEIGHT = 64;
+const STICKER_LOGO_BOX_WIDTH = ALLMOVA_COMPACT_BOX.width;
+const STICKER_LOGO_BOX_HEIGHT = ALLMOVA_COMPACT_BOX.height;
 
 type StickerGeometry = {
   /** 1 at the 1080 px reference width; scales every size below. */
