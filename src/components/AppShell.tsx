@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AllmovaSplash from '@/components/AllmovaSplash';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
-import { AnnouncementsProvider } from '@/context/AnnouncementsContext';
+import { AnnouncementsProvider, useAnnouncements } from '@/context/AnnouncementsContext';
 import { GuideRouteProvider, useGuideRoute } from '@/context/GuideRouteContext';
 import AuthScreen from '@/components/AuthScreen';
 import ProPaywallSheet from '@/components/ProPaywallSheet';
@@ -23,6 +23,7 @@ import { useActivities } from '@/hooks/useActivities';
 import { useHeatmap } from '@/hooks/useHeatmap';
 import { useOfflineActivitySync } from '@/hooks/useOfflineActivitySync';
 import { useRouteBuilder } from '@/hooks/useRouteBuilder';
+import { usePushNotifications } from '@/hooks/usePushNotifications';
 import { useCuratedRoutes } from '@/hooks/useCuratedRoutes';
 import type { ActivityRecord } from '@/lib/activity';
 import {
@@ -110,6 +111,13 @@ function TrackerApp() {
   const heatmap = useHeatmap(activities.activities, () =>
     setNotice('Belum ada riwayat rute untuk ditampilkan di Heatmap.'),
   );
+  // A push that arrives while the app is open bumps the bell badge without
+  // waiting for the Realtime event.
+  const { refresh: refreshAnnouncements } = useAnnouncements();
+  const handleAnnouncementPush = useCallback(() => {
+    void refreshAnnouncements();
+  }, [refreshAnnouncements]);
+  usePushNotifications(user?.id ?? null, handleAnnouncementPush);
   useOfflineActivitySync(user?.id ?? null, activities.refresh);
   const isRoutes = tab === 'routes' && isPro;
   const isRecord = tab === 'record';

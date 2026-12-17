@@ -29,6 +29,20 @@ jobs:
       - name: Install dependencies
         run: npm install
 
+      # Firebase push needs `android/app/google-services.json`. The file is
+      # gitignored, so CI materialises it from the repository secret. Without
+      # the secret the APK still builds; FCM registration is simply disabled.
+      - name: Inject Firebase google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+            echo "Firebase google-services.json written."
+          else
+            echo "::warning::GOOGLE_SERVICES_JSON is not set - push notifications will be disabled in this APK."
+          fi
+
       - name: Build Next.js static web
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}

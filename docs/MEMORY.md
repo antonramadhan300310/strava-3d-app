@@ -85,6 +85,16 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     `AppTheme.NoActionBar` memakai `android:windowBackground` charcoal agar tidak ada kedipan
     putih. `capacitor.config.ts` tetap `backgroundColor: '#0D1112'`. **Wajib build APK baru**
     (bukan OTA).
+12. **Fase 2 Notifikasi — Push FCM + Pengingat Olahraga Lokal** — `src/lib/pushNotifications.ts`
+    meminta izin, membuat channel `allmova_general` (importance HIGH), mendaftarkan token ke
+    `public.user_push_tokens` (migrasi `20261218000000_user_push_tokens.sql`, RLS per user),
+    menyegarkan badge lonceng saat push diterima, meneruskan tap ke intent `ota_check`/`url`/`tab`,
+    dan menghapus token sebelum `signOut()`. `supabase/functions/send-announcement-push` (Deno,
+    Web Crypto JWT RS256) mengirim FCM HTTP v1 dari Database Webhook `announcements` dan membersihkan
+    token `UNREGISTERED`. `src/lib/workoutReminder.ts` + `WorkoutReminderSection` menjadwalkan alarm
+    lokal mingguan (Senin–Minggu, tanpa internet) dengan tombol **Tes Pengingat** ~3 detik. Tes:
+    `npm run test:notifications`. **Wajib build APK baru** (dua plugin Capacitor + izin manifest +
+    `google-services.json`).
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting
 

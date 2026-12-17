@@ -61,6 +61,7 @@ import {
   purgeSupabaseAuthStorage,
 } from '@/lib/accountDeletion';
 import { translateAuthError } from '@/lib/authErrors';
+import { releasePushToken } from '@/lib/pushNotifications';
 import {
   addBrowserFinishedListener,
   addOAuthUrlListener,
@@ -862,6 +863,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
+    const userId = session?.user?.id ?? null;
+    // Drop this device's FCM token while the session is still valid: RLS
+    // refuses the delete after `signOut()`.
+    await releasePushToken(userId);
     const supabase = getSupabaseClientOrNull();
     try {
       if (supabase) {
@@ -878,7 +883,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       resetAuthState();
     }
-  }, [resetAuthState]);
+  }, [resetAuthState, session?.user?.id]);
 
   const deleteAccount = useCallback(async () => {
     const userId = session?.user?.id ?? null;
