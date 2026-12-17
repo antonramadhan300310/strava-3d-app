@@ -36,6 +36,7 @@ import { isValidRouteCoordinates } from '@/lib/routeCoordinates';
 import { readMapProvider, writeMapProvider, type MapProvider } from '@/lib/mapProvider';
 import { OFFLINE_MAP_PRO_REASON } from '@/lib/offlineAccess';
 import { isNativeApp, notifyAppReady } from '@/lib/otaUpdater';
+import { onNavigateTab } from '@/lib/appEvents';
 import { buildElevationProfile } from '@/lib/routePlannerEngine';
 import { isSupabaseConfigured, savePlannedRoute } from '@/lib/supabase';
 
@@ -175,6 +176,10 @@ function TrackerApp() {
     },
     [isPro, requirePro],
   );
+
+  // An announcement CTA with `action_type = 'tab'` lands here; `changeTab`
+  // keeps the Pro gate, so a locked Routes tab still opens the paywall.
+  useEffect(() => onNavigateTab((next) => changeTab(next)), [changeTab]);
 
   // A stored choice means the app goes straight in; otherwise the full-screen
   // picker is shown before the map is ever created.

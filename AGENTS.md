@@ -199,16 +199,29 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   `src/components/NotificationBell.tsx` — admin broadcasts from `public.announcements`
   (`is_active`, `created_at desc`, limit 20). The mapper accepts the panel's aliases
   (`message`/`published_at`/`level`), drops inactive or empty rows, and a row without a title
-  borrows the start of the body. `AnnouncementsProvider` fetches once the account is
-  authenticated (app open) and the sheet refetches on open; `lastSeenAnnouncement` lives in
-  per-account storage (`tracker3d_last_seen_announcement_v1`), is written when the sheet
-  opens (not when it closes) and drives the red badge on both bells. The bell is rendered as
-  `MapView`'s `topRightAccessory` and in the Activities header, so the two cannot disagree.
+  borrows the start of the body. Optional CTA columns (`action_type`, `action_url`,
+  `action_label`) map to `Announcement.actionType` (`ota_check` | `url` | `tab`); an
+  `action_url` alone becomes a `url` card, non-http(s) links and a `tab` without a valid target
+  are dropped, and `kind: 'ota'` gets the neon accent. `AnnouncementsProvider` fetches once the
+  account is authenticated (app open), then subscribes to
+  `supabase.channel('announcements-realtime')` (`postgres_changes`, `event: '*'`) and folds
+  INSERT/UPDATE/DELETE through `applyAnnouncementChange`, so the badge updates without opening
+  the sheet; the subscription is removed on logout/unmount and the sheet still calls `refresh()`
+  as a fallback for a dropped socket. `lastSeenAnnouncement` lives in per-account storage
+  (`tracker3d_last_seen_announcement_v1`), is written when the sheet opens (not when it closes)
+  and drives the red badge on both bells. The bell is rendered as `MapView`'s
+  `topRightAccessory` and in the Activities header, so the two cannot disagree. A CTA closes the
+  sheet and fires a window intent from `src/lib/appEvents.ts`: `ota_check` → `allmova:ota-check`
+  (handled by `OtaUpdateManager`'s manual pass, which reuses the ready/failure banners), `url` →
+  `openAnnouncementUrl` (Custom Tab on native, `window.open` on web), `tab` →
+  `allmova:navigate-tab` (handled by `AppShell.changeTab`, so the Pro gate still applies).
   The panel is a `createPortal` to `document.body` at `z-[9999]`, anchored below the
   safe-area top inset with `max-h-[70vh]`; the Activities tab's `z-10` stacking context would
   otherwise clip a nested overlay under `BottomNav` (`z-20`).
-  Migration: `supabase/migrations/20261128010000_announcements.sql` (idempotent, public read
-  of active rows, no client writes).
+  Migrations: `supabase/migrations/20261128010000_announcements.sql` (table, idempotent, public
+  read of active rows, no client writes) and
+  `20261217000000_announcements_actions_realtime.sql` (action columns, `kind` also accepts
+  `'ota'`, table added to `supabase_realtime`).
 
 - `src/hooks/useFlyoverPlayback.ts` — `requestAnimationFrame` driver. Map updates go through
   `onFrame` every frame; React state (HUD, scrubber) is throttled to ~16 Hz.
@@ -574,6 +587,18 @@ The product/technical documentation lives in `docs/` and is kept in sync with `m
 ### Last-work memory (see `docs/MEMORY.md` for the full chronological log)
 
 Recently shipped and stable on `main`:
+
+- **Notification bell Realtime + action CTAs (Fase 1 selesai)** — `AnnouncementsProvider` now
+  subscribes to `supabase.channel('announcements-realtime')` and folds INSERT/UPDATE/DELETE via
+  `applyAnnouncementChange`, so the red badge appears without opening the sheet (sheet-open
+  `refresh()` stays as the reconnect fallback). Optional `action_type`/`action_url`/`action_label`
+  columns render a CTA pill: `ota_check` fires `allmova:ota-check` (handled by
+  `OtaUpdateManager`'s manual pass), `url` opens a Custom Tab/`window.open` (http(s) only), `tab`
+  fires `allmova:navigate-tab` (handled by `AppShell.changeTab`, Pro gate intact). `kind: 'ota'`
+  gets the neon accent. Migration:
+  `supabase/migrations/20261217000000_announcements_actions_realtime.sql` (action columns, `kind`
+  accepts `'ota'`, table added to `supabase_realtime`). OTA-safe: no `android/` or dependency
+  change. Tests: `npm run test:announcements`.
 
 - **Android launcher icon + native splash (Tahap 2 branding)** — adaptive icon (`ic_launcher` /
   `ic_launcher_round` + Android 13 monochrome) rebuilt from the ALLMOVA "A" mark inside the 66 dp

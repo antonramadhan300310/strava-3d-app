@@ -8,7 +8,17 @@ import { readUserStorage, writeUserStorage, USER_STORAGE_KEYS } from './userStor
  * editorial panel uses `message` instead of `body`, or `published_at` instead
  * of `created_at`.
  */
-export type AnnouncementKind = 'info' | 'warning' | 'success' | 'promo';
+export type AnnouncementKind = 'info' | 'warning' | 'success' | 'promo' | 'ota';
+
+/**
+ * Optional call to action on a card:
+ * - `ota_check` runs the in-app OTA check (Android only).
+ * - `url` opens an external http(s) page.
+ * - `tab` switches to an internal tab (`routes` / `record` / `activities`).
+ */
+export type AnnouncementActionType = 'ota_check' | 'url' | 'tab';
+
+export type AnnouncementTab = 'routes' | 'record' | 'activities';
 
 export type Announcement = {
   id: string;
@@ -17,6 +27,12 @@ export type Announcement = {
   /** Epoch milliseconds of publication, or null when the row has no date. */
   createdAtMs: number | null;
   kind: AnnouncementKind;
+  /** Null for a plain announcement with no CTA. */
+  actionType: AnnouncementActionType | null;
+  /** External URL for `url`, tab key for `tab`, null otherwise. */
+  actionUrl: string | null;
+  /** Custom CTA text; the UI falls back to a per-type default. */
+  actionLabel: string | null;
 };
 
 export type AnnouncementRow = Record<string, unknown>;
@@ -24,7 +40,15 @@ export type AnnouncementRow = Record<string, unknown>;
 /** The bell only shows the newest handful; the panel keeps the rest. */
 export const ANNOUNCEMENT_LIMIT = 20;
 
-const KINDS: AnnouncementKind[] = ['info', 'warning', 'success', 'promo'];
+const KINDS: AnnouncementKind[] = ['info', 'warning', 'success', 'promo', 'ota'];
+const ACTION_TYPES: AnnouncementActionType[] = ['ota_check', 'url', 'tab'];
+const TABS: AnnouncementTab[] = ['routes', 'record', 'activities'];
+
+const DEFAULT_ACTION_LABELS: Record<AnnouncementActionType, string> = {
+  ota_check: 'Cek Pembaruan',
+  url: 'Buka Tautan',
+  tab: 'Buka',
+};
 
 function readText(row: AnnouncementRow, keys: string[]): string {
   for (const key of keys) {
@@ -47,6 +71,74 @@ function readKind(row: AnnouncementRow): AnnouncementKind {
   return (KINDS as string[]).includes(raw) ? (raw as AnnouncementKind) : 'info';
 }
 
+/** Only http(s) links are rendered: a `javascript:` CTA must never become a tap target. */
+export function isSafeAnnouncementUrl(value: string | null | undefined): value is string {
+  if (typeof value !== 'string') return false;
+  return /^https?:\/\/[^\s]+$/i.test(value.trim());
+}
+
+/** `routes`, `/routes`, `#/routes` and `tab:routes` all resolve to the same tab. */
+export function resolveAnnouncementTab(value: string | null | undefined): AnnouncementTab | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value
+    .trim()
+    .toLowerCase()
+    .replace(/^#\/?/, '')
+    .replace(/^tab:/, '')
+    .replace(/^\/+/, '');
+  return (TABS as string[]).includes(normalized) ? (normalized as AnnouncementTab) : null;
+}
+
+function readAction(row: AnnouncementRow): {
+  actionType: AnnouncementActionType | null;
+  actionUrl: string | null;
+  actionLabel: string | null;
+} {
+  const rawType = readText(row, ['action_type', 'actionType', 'cta_type', 'cta']).toLowerCase();
+  const rawUrl = readText(row, ['action_url', 'actionUrl', 'cta_url', 'link', 'url']);
+  const rawLabel = readText(row, ['action_label', 'actionLabel', 'cta_label', 'button_label']);
+
+  let actionType = (ACTION_TYPES as string[]).includes(rawType)
+    ? (rawType as AnnouncementActionType)
+    : null;
+  // A panel that only fills `action_url` still gets a working link card.
+  if (!actionType && isSafeAnnouncementUrl(rawUrl)) actionType = 'url';
+
+  const actionUrl =
+    actionType === 'url'
+      ? isSafeAnnouncementUrl(rawUrl)
+        ? rawUrl.trim()
+        : null
+      : actionType === 'tab'
+        ? resolveAnnouncementTab(rawUrl)
+        : null;
+
+  // A CTA without a usable target is dropped instead of rendered dead.
+  if (!actionType || (actionType === 'url' && !actionUrl) || (actionType === 'tab' && !actionUrl)) {
+    return { actionType: null, actionUrl: null, actionLabel: null };
+  }
+
+  return { actionType, actionUrl, actionLabel: rawLabel || null };
+}
+
+/** CTA text shown on the card; `null` when the announcement has no action. */
+export function announcementActionLabel(
+  announcement: Pick<Announcement, 'actionType' | 'actionLabel'>,
+): string | null {
+  if (!announcement.actionType) return null;
+  return announcement.actionLabel ?? DEFAULT_ACTION_LABELS[announcement.actionType];
+}
+
+function rowId(row: AnnouncementRow | null): string | null {
+  if (!row) return null;
+  const value = row.id;
+  return typeof value === 'string' || typeof value === 'number' ? String(value) : null;
+}
+
+function sortNewestFirst(list: Announcement[]): Announcement[] {
+  return [...list].sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
+}
+
 /** Returns null for rows that are inactive or carry no readable text. */
 export function toAnnouncement(row: AnnouncementRow, index = 0): Announcement | null {
   if (!row || typeof row !== 'object') return null;
@@ -67,6 +159,7 @@ export function toAnnouncement(row: AnnouncementRow, index = 0): Announcement | 
     body,
     createdAtMs: readDate(row, ['created_at', 'published_at', 'starts_at', 'inserted_at']),
     kind: readKind(row),
+    ...readAction(row),
   };
 }
 
@@ -74,11 +167,93 @@ export function toAnnouncement(row: AnnouncementRow, index = 0): Announcement | 
 export function toAnnouncements(rows: unknown, limit = ANNOUNCEMENT_LIMIT): Announcement[] {
   if (!Array.isArray(rows)) return [];
 
-  return (rows as AnnouncementRow[])
-    .map((row, index) => toAnnouncement(row, index))
-    .filter((entry): entry is Announcement => entry !== null)
-    .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0))
-    .slice(0, limit);
+  return sortNewestFirst(
+    (rows as AnnouncementRow[])
+      .map((row, index) => toAnnouncement(row, index))
+      .filter((entry): entry is Announcement => entry !== null),
+  ).slice(0, limit);
+}
+
+/** One Realtime `postgres_changes` payload, already narrowed by the caller. */
+export type AnnouncementChangeEvent = {
+  eventType: 'INSERT' | 'UPDATE' | 'DELETE';
+  newRow: AnnouncementRow | null;
+  oldRow: AnnouncementRow | null;
+};
+
+/**
+ * Folds a Realtime event into the cached list. An UPDATE that deactivates or
+ * empties a row removes it, exactly like the next `refresh()` would.
+ */
+export function applyAnnouncementChange(
+  list: Announcement[],
+  change: AnnouncementChangeEvent,
+  limit = ANNOUNCEMENT_LIMIT,
+): Announcement[] {
+  const id = rowId(change.oldRow) ?? rowId(change.newRow);
+  if (!id) return list;
+
+  if (change.eventType === 'DELETE') {
+    const next = list.filter((entry) => entry.id !== id);
+    return next.length === list.length ? list : next;
+  }
+
+  const entry = change.newRow ? toAnnouncement(change.newRow) : null;
+  const without = list.filter((candidate) => candidate.id !== id);
+  if (!entry) return without.length === list.length ? list : without;
+
+  return sortNewestFirst([entry, ...without]).slice(0, limit);
+}
+
+/**
+ * Streams announcement changes so the bell badge updates without opening the
+ * sheet. Returns an unsubscribe function; a failed subscription is a no-op so
+ * an offline device keeps working from `refresh()`.
+ */
+export function subscribeToAnnouncementChanges(
+  onChange: (change: AnnouncementChangeEvent) => void,
+): () => void {
+  const supabase = getSupabaseClientOrNull();
+  if (!supabase) return () => undefined;
+
+  try {
+    const channel = supabase
+      .channel('announcements-realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'announcements' },
+        (payload: unknown) => {
+          const record = payload as {
+            eventType?: unknown;
+            new?: unknown;
+            old?: unknown;
+          } | null;
+          const eventType = typeof record?.eventType === 'string' ? record.eventType : '';
+          if (eventType !== 'INSERT' && eventType !== 'UPDATE' && eventType !== 'DELETE') return;
+
+          const newRow =
+            record?.new && typeof record.new === 'object'
+              ? (record.new as AnnouncementRow)
+              : null;
+          const oldRow =
+            record?.old && typeof record.old === 'object'
+              ? (record.old as AnnouncementRow)
+              : null;
+          onChange({ eventType, newRow, oldRow });
+        },
+      )
+      .subscribe();
+
+    return () => {
+      try {
+        void supabase.removeChannel(channel);
+      } catch {
+        // The socket may already be gone.
+      }
+    };
+  } catch {
+    return () => undefined;
+  }
 }
 
 export async function fetchAnnouncements(): Promise<Announcement[]> {
