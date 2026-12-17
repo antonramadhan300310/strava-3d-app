@@ -73,6 +73,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Weekly workout reminders: keep the alarms across a reboot. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Android 12+ requires an explicit grant for exact alarm scheduling. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- Legacy external storage access for saving exports to Documents/Download. -->
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"

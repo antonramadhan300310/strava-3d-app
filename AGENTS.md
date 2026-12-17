@@ -223,6 +223,37 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   `20261217000000_announcements_actions_realtime.sql` (action columns, `kind` also accepts
   `'ota'`, table added to `supabase_realtime`).
 
+- `src/lib/pushNotifications.ts` + `src/hooks/usePushNotifications.ts` +
+  `supabase/functions/send-announcement-push/index.ts` — **Fase 2: FCM push** for announcements.
+  `startPushNotifications({ userId, onAnnouncementPush })` is native-only (`Capacitor.isNativePlatform()`):
+  it creates the Android channel `allmova_general` (importance HIGH/4, lime light), requests
+  permission, then registers. The `registration` listener upserts `public.user_push_tokens`
+  (`onConflict: 'token'`, delete-then-insert fallback when the token still belongs to a previous
+  account); `pushNotificationReceived` calls `AnnouncementsContext.refresh()` so the bell badge
+  rises while the app is open; `pushNotificationActionPerformed` runs `parsePushActionData` and
+  reuses the bell intents (`ota_check` → `requestOtaCheck()`, `url` → `openAnnouncementUrl`,
+  `tab` → `requestTabNavigation`). Unsafe URLs and unknown action types are dropped.
+  `releasePushToken()` runs inside `AuthContext.signOut()` **before** `auth.signOut()` because RLS
+  would reject the delete afterwards. Migration
+  `20261218000000_user_push_tokens.sql`: one row per device (`token` unique, `user_id` cascade) with
+  select/insert/update/delete policies limited to `auth.uid() = user_id`.
+  The Edge Function receives the `public.announcements` INSERT Database Webhook (it also accepts a
+  direct row), normalises the admin-panel aliases, optionally checks
+  `ANNOUNCEMENT_WEBHOOK_SECRET`, signs a JWT RS256 with the service account's PKCS#8 key through
+  Web Crypto, exchanges it for an FCM v1 access token, reads every token with
+  `SUPABASE_SERVICE_ROLE_KEY`, sends `notification.title/body` + `data { action_type, action_url }`
+  and deletes tokens whose response is `UNREGISTERED`/404. `FIREBASE_SERVICE_ACCOUNT_JSON` is the
+  only secret it needs (plus the Supabase ones injected automatically).
+- `src/lib/workoutReminder.ts` + `src/components/WorkoutReminderSection.tsx` — **Fase 2: local
+  workout reminders**, no server. Preferences (enabled, `HH:MM`, ISO weekdays 1=Mon…7=Sun) live in
+  per-account localStorage (`tracker3d_workout_reminder_v1`). `buildReminderSchedule` emits one
+  repeating weekly `@capacitor/local-notifications` alarm per selected day with stable ids
+  `4311–4317`, `allowWhileIdle` and the ISO→`Date.getDay()` mapping (`Sunday 7 → 1`); `nextReminderAt`
+  powers the "Berikutnya …" line and `buildTestReminder` schedules id `4309` in ~3 s for the
+  **Tes Pengingat** button. `applyWorkoutReminder` cancels the old ids before scheduling and
+  reports whether the Android notification permission was granted. The section sits in
+  `AthleteProfileSheet` (the app's Pengaturan panel) above Zona Berbahaya.
+
 - `src/hooks/useFlyoverPlayback.ts` — `requestAnimationFrame` driver. Map updates go through
   `onFrame` every frame; React state (HUD, scrubber) is throttled to ~16 Hz.
 - `src/components/FlyoverMap.tsx` — imperative `applyFrame` handle; owns the map, marker,
@@ -405,6 +436,23 @@ dev server before building, and delete `.next/` before restarting it afterwards.
 
 ## Native Android & OTA
 
+- Firebase push setup — `@capacitor/push-notifications` and `@capacitor/local-notifications`
+  (major 6, matching `@capacitor/core` 6.x) are registered by `npx cap sync android` in
+  `capacitor.build.gradle` / `capacitor.settings.gradle`. FCM needs
+  `android/app/google-services.json` from the Firebase console (Project settings → Your apps →
+  Android `com.allmova.app` → download). The file is gitignored: drop it in for a local build, or
+  set the GitHub Actions repository secret `GOOGLE_SERVICES_JSON` to the raw JSON so
+  `build-apk.yml` writes it before Gradle. Without the file `build.gradle` skips the
+  `google-services` plugin and the APK still builds, but `PushNotifications.register()` becomes a
+  no-op (the warning is logged, the app keeps working). `AndroidManifest.xml` declares
+  `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED` and `SCHEDULE_EXACT_ALARM`; the plugins merge
+  their own receivers/service. Deploy the fan-out function with
+  `supabase functions deploy send-announcement-push --no-verify-jwt`, set the
+  `FIREBASE_SERVICE_ACCOUNT_JSON` secret (and optionally `ANNOUNCEMENT_WEBHOOK_SECRET`), apply
+  `20261218000000_user_push_tokens.sql`, then point the `public.announcements` INSERT Database
+  Webhook at the function URL (add `x-webhook-secret` when the secret is set). Any change in this
+  area ships with a new APK, not an OTA bundle.
+
 - Android branding (`android/app/src/main/res/`) — the launcher and splash read the same ALLMOVA
   mark as `allmovaBrand.ts`, without the tagline and without an outer neon frame so round/squircle
   masks cannot clip it. `mipmap-anydpi-v26/ic_launcher*.xml` stack `@color/ic_launcher_background`
@@ -505,6 +553,7 @@ npm run test:flyover        # progressive video HUD stats + smoothed speed (scri
 npm run test:mapstyle       # Esri satellite hybrid, MapTiler URLs, cached/offline style, road/hike paint (scripts/map-style.test.mjs)
 npm run test:icons          # launcher PNGs: A present/centred/unclipped, no anydpi bitmap, monochrome parity (scripts/android-icons.test.mjs)
 npm run test:milestones     # adaptive km intervals, polyline interpolation, pop-up spring/fade, safe area (scripts/route-milestones.test.mjs)
+npm run test:notifications  # workout reminder schedule + FCM payload/token helpers (scripts/notification-push.test.mjs)
 npm test                    # all of the above
 ```
 
@@ -587,6 +636,16 @@ The product/technical documentation lives in `docs/` and is kept in sync with `m
 ### Last-work memory (see `docs/MEMORY.md` for the full chronological log)
 
 Recently shipped and stable on `main`:
+
+- **Push Notification FCM + Pengingat Olahraga Lokal (Fase 2 selesai)** — `pushNotifications.ts`
+  registers the device on native, upserts `public.user_push_tokens`, refreshes the bell on a
+  foreground push, replays `ota_check`/`url`/`tab` taps through the existing intents, and drops
+  the token in `AuthContext.signOut()`. `supabase/functions/send-announcement-push` turns the
+  `announcements` INSERT Database Webhook into FCM v1 messages (JWT RS256 via Web Crypto, service
+  role token read, `UNREGISTERED` cleanup). `workoutReminder.ts` + `WorkoutReminderSection`
+  schedule weekly local alarms (1=Mon…7=Sun, stable ids, ~3 s **Tes Pengingat**). Migration
+  `20261218000000_user_push_tokens.sql` (RLS per user). Tests: `npm run test:notifications`.
+  Requires a **new APK** (two Capacitor plugins + manifest permissions + `google-services.json`).
 
 - **Notification bell Realtime + action CTAs (Fase 1 selesai)** — `AnnouncementsProvider` now
   subscribes to `supabase.channel('announcements-realtime')` and folds INSERT/UPDATE/DELETE via

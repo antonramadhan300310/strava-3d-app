@@ -49,6 +49,7 @@ import { isLifetimePro, parseTimestamp } from '@/lib/subscription';
 import { TUTORIAL_URL, openTutorial } from '@/lib/tutorial';
 import ProPaywallSheet from './ProPaywallSheet';
 import PrivacyPolicyLink from './PrivacyPolicyLink';
+import WorkoutReminderSection from './WorkoutReminderSection';
 
 type Props = {
   open: boolean;
@@ -1013,6 +1014,8 @@ export default function AthleteProfileSheet({ open, activities, onClose, onSaved
               Sumber: Supabase Storage • ota-updates
             </p>
           </section>
+
+          <WorkoutReminderSection />
 
           <section className="mt-3 rounded-xl border border-rose-500/20 bg-[#151B1D]/70 p-3">
             <p className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-rose-300/80">

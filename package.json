@@ -23,7 +23,8 @@
     "test:mapstyle": "node scripts/map-style.test.mjs",
     "test:icons": "node scripts/android-icons.test.mjs",
     "brand:android": "node scripts/generate-android-brand-assets.mjs",
-    "test": "npm run test:subscription && npm run test:gpx && npm run test:ota && npm run test:gps && npm run test:power && npm run test:announcements && npm run test:offline && npm run test:place && npm run test:snap && npm run test:route && npm run test:duration && npm run test:flyover && npm run test:mapstyle && npm run test:milestones && npm run test:icons"
+    "test": "npm run test:subscription && npm run test:gpx && npm run test:ota && npm run test:gps && npm run test:power && npm run test:announcements && npm run test:offline && npm run test:place && npm run test:snap && npm run test:route && npm run test:duration && npm run test:flyover && npm run test:mapstyle && npm run test:milestones && npm run test:icons && npm run test:notifications",
+    "test:notifications": "node scripts/notification-push.test.mjs"
   },
   "dependencies": {
     "@capacitor-community/background-geolocation": "^1.2.24",
@@ -32,6 +33,8 @@
     "@capacitor/browser": "^6.0.6",
     "@capacitor/core": "^6.1.2",
     "@capacitor/filesystem": "^6.0.4",
+    "@capacitor/local-notifications": "^6.1.3",
+    "@capacitor/push-notifications": "^6.0.5",
     "@capacitor/share": "^6.0.4",
     "@capgo/capacitor-updater": "^6.53.0",
     "@supabase/supabase-js": "^2.45.4",

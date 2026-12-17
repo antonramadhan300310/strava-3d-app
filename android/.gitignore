@@ -61,7 +61,9 @@ captures/
 .cxx/
 
 # Google Services (e.g. APIs or Firebase)
-# google-services.json
+# Real Firebase credentials are injected at build time (see AGENTS.md);
+# committing them would leak the FCM project.
+app/google-services.json
 
 # Freeline
 freeline.py
