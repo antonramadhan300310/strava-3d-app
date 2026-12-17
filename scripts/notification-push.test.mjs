@@ -106,6 +106,52 @@ await writeFile(
   ].join('\n'),
 );
 
+// Dynamic `import('@capacitor/local-notifications')` resolves here. The stub
+// only forwards to the fake installed by a test, so the real source under test
+// runs unchanged.
+const localNotificationsDir = path.join(
+  tempDir,
+  'node_modules',
+  '@capacitor',
+  'local-notifications',
+);
+await mkdir(localNotificationsDir, { recursive: true });
+await writeFile(
+  path.join(localNotificationsDir, 'package.json'),
+  JSON.stringify({
+    name: '@capacitor/local-notifications',
+    version: '0.0.0',
+    type: 'module',
+    main: 'index.mjs',
+  }),
+);
+await writeFile(
+  path.join(localNotificationsDir, 'index.mjs'),
+  [
+    'const current = () => globalThis.__allmovaLocalNotifications ?? {};',
+    'export const LocalNotifications = {',
+    '  schedule: (...args) => current().schedule(...args),',
+    '  getPending: (...args) => current().getPending(...args),',
+    '  registerActionTypes: (...args) => current().registerActionTypes(...args),',
+    '  cancel: (...args) => current().cancel(...args),',
+    '  areEnabled: (...args) => current().areEnabled(...args),',
+    '  getDeliveredNotifications: (...args) => current().getDeliveredNotifications(...args),',
+    '  removeDeliveredNotifications: (...args) => current().removeDeliveredNotifications(...args),',
+    '  removeAllDeliveredNotifications: (...args) => current().removeAllDeliveredNotifications(...args),',
+    '  createChannel: (...args) => current().createChannel(...args),',
+    '  deleteChannel: (...args) => current().deleteChannel(...args),',
+    '  listChannels: (...args) => current().listChannels(...args),',
+    '  checkPermissions: (...args) => current().checkPermissions(...args),',
+    '  requestPermissions: (...args) => current().requestPermissions(...args),',
+    '  changeExactNotificationSetting: (...args) => current().changeExactNotificationSetting(...args),',
+    '  checkExactNotificationSetting: (...args) => current().checkExactNotificationSetting(...args),',
+    '  addListener: (...args) => current().addListener(...args),',
+    '  removeAllListeners: (...args) => current().removeAllListeners(...args),',
+    '};',
+    '',
+  ].join('\n'),
+);
+
 const store = new Map();
 globalThis.window = {
   localStorage: {
@@ -254,11 +300,14 @@ await test('formatReminderDays summarises the selection', () => {
   assert.equal(reminder.formatReminderDays([]), 'Belum ada hari dipilih');
 });
 
-await test('buildTestReminder fires ~3 seconds later', () => {
+await test('buildTestReminder fires ~3 seconds later on the reminder channel', () => {
   const now = Date.UTC(2026, 11, 17, 6, 0, 0);
   const test = reminder.buildTestReminder(now, 3000);
   assert.equal(test.id, reminder.REMINDER_TEST_NOTIFICATION_ID);
+  assert.equal(test.id, 99001);
+  assert.equal(test.channelId, reminder.WORKOUT_REMINDER_CHANNEL_ID);
   assert.equal(test.schedule.at.getTime(), now + 3000);
+  assert.equal('allowWhileIdle' in test.schedule, false);
   assert.match(test.title, /Tes Pengingat/);
 });
 
@@ -270,11 +319,278 @@ await test('saveWorkoutReminder persists sanitized settings when native scheduli
     weekdays: [2, 2, 9],
   });
   assert.deepEqual(saved.settings, { enabled: true, hour: 6, minute: 15, weekdays: [2] });
-  assert.deepEqual(saved.result, { scheduled: 0, permission: false });
+  assert.deepEqual(saved.result, {
+    scheduled: 0,
+    permission: false,
+    channelReady: false,
+    exactAlarm: null,
+    channelError: null,
+    error: null,
+  });
   assert.deepEqual(
     JSON.parse(store.get('tracker3d_workout_reminder_v1_user-7')),
     saved.settings,
   );
+});
+
+// ---------------------------------------------------------------------------
+// Native scheduling (channel, permission, exact-alarm diagnostics)
+// ---------------------------------------------------------------------------
+function fakeLocalNotifications(options = {}) {
+  const calls = [];
+  const pending = options.pending ?? [reminder.REMINDER_TEST_NOTIFICATION_ID];
+  return {
+    calls,
+    createChannel: async (channel) => {
+      calls.push({ op: 'createChannel', channel });
+      if (options.createChannelError) throw new Error(options.createChannelError);
+    },
+    checkPermissions: async () => {
+      calls.push({ op: 'checkPermissions' });
+      return { display: options.permission ?? 'granted' };
+    },
+    requestPermissions: async () => {
+      calls.push({ op: 'requestPermissions' });
+      return { display: options.permission ?? 'granted' };
+    },
+    checkExactNotificationSetting: options.noExactAlarmHelper
+      ? undefined
+      : async () => {
+          calls.push({ op: 'checkExactAlarm' });
+          return { exact_alarm: options.exactAlarm ?? 'granted' };
+        },
+    cancel: async (payload) => calls.push({ op: 'cancel', payload }),
+    schedule: async (payload) => {
+      calls.push({ op: 'schedule', payload });
+      if (options.scheduleError) throw new Error(options.scheduleError);
+      return { notifications: payload.notifications.map((entry) => ({ id: entry.id })) };
+    },
+    getPending: async () => {
+      calls.push({ op: 'getPending' });
+      if (options.getPendingError) throw new Error(options.getPendingError);
+      return { notifications: pending.map((id) => ({ id, title: '', body: '' })) };
+    },
+  };
+}
+
+function useNativeLocalNotifications(plugin) {
+  globalThis.__allmovaNative = true;
+  globalThis.__allmovaLocalNotifications = plugin;
+}
+
+await test('applyWorkoutReminder creates the high-importance channel before scheduling', async () => {
+  const plugin = fakeLocalNotifications({ exactAlarm: 'denied' });
+  useNativeLocalNotifications(plugin);
+  try {
+    const result = await reminder.applyWorkoutReminder({
+      enabled: true,
+      hour: 6,
+      minute: 0,
+      weekdays: [1],
+    });
+    assert.deepEqual(result, {
+      scheduled: 1,
+      permission: true,
+      channelReady: true,
+      exactAlarm: 'denied',
+      channelError: null,
+      error: null,
+    });
+
+    const ops = plugin.calls.map((call) => call.op);
+    assert.ok(ops.indexOf('createChannel') >= 0);
+    assert.ok(ops.indexOf('createChannel') < ops.indexOf('schedule'));
+
+    const channel = plugin.calls.find((call) => call.op === 'createChannel').channel;
+    assert.equal(channel.id, reminder.WORKOUT_REMINDER_CHANNEL_ID);
+    assert.equal(channel.importance, 4);
+    assert.equal(channel.visibility, 1);
+    assert.equal(channel.vibration, true);
+    assert.equal(channel.sound, 'default');
+
+    const scheduled = plugin.calls.find((call) => call.op === 'schedule').payload.notifications[0];
+    assert.equal(scheduled.id, 4311);
+    assert.equal(scheduled.channelId, reminder.WORKOUT_REMINDER_CHANNEL_ID);
+    assert.equal(scheduled.schedule.allowWhileIdle, true);
+  } finally {
+    resetNative();
+  }
+});
+
+await test('sendTestWorkoutReminder cancels 99001, schedules without allowWhileIdle, and verifies getPending', async () => {
+  const plugin = fakeLocalNotifications({ exactAlarm: 'granted' });
+  useNativeLocalNotifications(plugin);
+  const before = Date.now();
+  try {
+    const result = await reminder.sendTestWorkoutReminder();
+    assert.deepEqual(result, {
+      ok: true,
+      pending: true,
+      permission: true,
+      channelReady: true,
+      exactAlarm: 'granted',
+      channelError: null,
+      error: null,
+    });
+
+    const ops = plugin.calls.map((call) => call.op);
+    assert.ok(ops.indexOf('createChannel') < ops.indexOf('schedule'));
+    assert.ok(ops.indexOf('schedule') < ops.indexOf('getPending'));
+
+    const cancelled = plugin.calls.find((call) => call.op === 'cancel').payload.notifications;
+    assert.deepEqual(cancelled, [{ id: 99001 }]);
+
+    const scheduled = plugin.calls.find((call) => call.op === 'schedule').payload.notifications[0];
+    assert.equal(scheduled.id, 99001);
+    assert.equal(scheduled.channelId, reminder.WORKOUT_REMINDER_CHANNEL_ID);
+    assert.equal('allowWhileIdle' in scheduled.schedule, false);
+    assert.ok(scheduled.schedule.at.getTime() >= before + 2500);
+    assert.ok(scheduled.schedule.at.getTime() <= before + 5000);
+  } finally {
+    resetNative();
+  }
+});
+
+await test('sendTestWorkoutReminder reports the original native error', async () => {
+  const plugin = fakeLocalNotifications({
+    scheduleError: 'Notifications not enabled on this device',
+  });
+  useNativeLocalNotifications(plugin);
+  try {
+    const result = await reminder.sendTestWorkoutReminder();
+    assert.equal(result.ok, false);
+    assert.equal(result.permission, true);
+    assert.equal(result.error, 'Notifications not enabled on this device');
+    assert.equal(plugin.calls.some((call) => call.op === 'getPending'), false);
+    const notice = reminder.describeTestReminderResult(result);
+    assert.equal(notice.tone, 'error');
+    assert.match(notice.text, /Notifications not enabled on this device/);
+  } finally {
+    resetNative();
+  }
+});
+
+await test('sendTestWorkoutReminder stops when notification permission is denied', async () => {
+  const plugin = fakeLocalNotifications({ permission: 'denied' });
+  useNativeLocalNotifications(plugin);
+  try {
+    const result = await reminder.sendTestWorkoutReminder();
+    assert.equal(result.ok, false);
+    assert.equal(result.permission, false);
+    assert.equal(result.error, 'Izin notifikasi ditolak.');
+    assert.equal(plugin.calls.some((call) => call.op === 'schedule'), false);
+    assert.equal(plugin.calls.some((call) => call.op === 'getPending'), false);
+  } finally {
+    resetNative();
+  }
+});
+
+await test('sendTestWorkoutReminder fails verification when getPending omits 99001', async () => {
+  const plugin = fakeLocalNotifications({ pending: [] });
+  useNativeLocalNotifications(plugin);
+  try {
+    const result = await reminder.sendTestWorkoutReminder();
+    assert.equal(result.ok, false);
+    assert.equal(result.pending, false);
+    assert.match(result.error, /getPending/);
+  } finally {
+    resetNative();
+  }
+});
+
+await test('a failed createChannel is reported and scheduling falls back to the default channel', async () => {
+  const plugin = fakeLocalNotifications({ createChannelError: 'channel boom' });
+  useNativeLocalNotifications(plugin);
+  try {
+    const result = await reminder.applyWorkoutReminder({
+      enabled: true,
+      hour: 6,
+      minute: 0,
+      weekdays: [1],
+    });
+    assert.equal(result.scheduled, 1);
+    assert.equal(result.channelReady, false);
+    assert.equal(result.channelError, 'channel boom');
+    assert.equal(result.error, null);
+
+    const scheduled = plugin.calls.find((call) => call.op === 'schedule').payload.notifications[0];
+    assert.equal('channelId' in scheduled, false);
+  } finally {
+    resetNative();
+  }
+});
+
+await test('an "unavailable" channel error is treated as the pre-Android-8 default', async () => {
+  const plugin = fakeLocalNotifications({ createChannelError: 'not available' });
+  useNativeLocalNotifications(plugin);
+  try {
+    const result = await reminder.sendTestWorkoutReminder();
+    assert.equal(result.ok, true);
+    assert.equal(result.channelReady, false);
+    assert.equal(result.channelError, null);
+    const scheduled = plugin.calls.find((call) => call.op === 'schedule').payload.notifications[0];
+    assert.equal('channelId' in scheduled, false);
+  } finally {
+    resetNative();
+  }
+});
+
+await test('readExactAlarmStatus is diagnostic and feature-detected', async () => {
+  assert.equal(
+    await reminder.readExactAlarmStatus({ checkPermissions: async () => ({ display: 'granted' }) }),
+    null,
+  );
+  assert.equal(
+    await reminder.readExactAlarmStatus({
+      checkExactNotificationSetting: async () => ({ exact_alarm: 'denied' }),
+    }),
+    'denied',
+  );
+  assert.equal(
+    await reminder.readExactAlarmStatus({
+      checkExactNotificationSetting: async () => {
+        throw new Error('not implemented');
+      },
+    }),
+    null,
+  );
+});
+
+await test('describeTestReminderResult explains the banner and exact-alarm state', () => {
+  const base = {
+    ok: true,
+    pending: true,
+    permission: true,
+    channelReady: true,
+    exactAlarm: null,
+    channelError: null,
+    error: null,
+  };
+  const granted = reminder.describeTestReminderResult({ ...base, exactAlarm: 'granted' });
+  assert.equal(granted.tone, 'ok');
+  assert.match(granted.text, /minimize aplikasi untuk melihat banner/);
+  assert.match(granted.text, /alarm presisi aktif/);
+
+  const denied = reminder.describeTestReminderResult({ ...base, exactAlarm: 'denied' });
+  assert.equal(denied.tone, 'ok');
+  assert.match(denied.text, /bisa menunda/);
+
+  const failed = reminder.describeTestReminderResult({
+    ...base,
+    ok: false,
+    pending: false,
+    error: 'boom',
+  });
+  assert.equal(failed.tone, 'error');
+  assert.match(failed.text, /boom/);
+
+  const noChannel = reminder.describeTestReminderResult({
+    ...base,
+    channelReady: false,
+    channelError: 'channel boom',
+  });
+  assert.equal(noChannel.tone, 'ok');
+  assert.match(noChannel.text, /channel boom/);
 });
 
 // ---------------------------------------------------------------------------
@@ -398,6 +714,7 @@ function resetNative() {
   globalThis.__allmovaNative = false;
   delete globalThis.__allmovaPluginFactory;
   delete globalThis.__allmovaPush;
+  delete globalThis.__allmovaLocalNotifications;
 }
 
 function fakePush(calls) {
