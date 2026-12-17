@@ -47,57 +47,93 @@ jobs:
           npx cap sync android
 
       # Firebase push needs `android/app/google-services.json`. The file is
-      # gitignored, so CI materialises it from a repository secret AFTER
-      # `cap sync` (so nothing overwrites it) and BEFORE Gradle runs. Accept
-      # either a base64 blob or the raw JSON. Without the secret the APK still
-      # builds; the app then skips FCM registration instead of crashing.
+      # gitignored, so CI materialises it from the repository secret
+      # GOOGLE_SERVICES_JSON AFTER `cap sync` (so nothing overwrites it) and
+      # BEFORE Gradle runs. The secret may hold the raw JSON or a base64 blob;
+      # the first non-space character decides which. Without the secret the APK
+      # still builds; the app then skips FCM registration instead of
+      # force-closing at startup. Nothing here echoes the secret content.
       - name: Inject Firebase google-services.json
         id: google_services
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
+          set -u
           DEST="android/app/google-services.json"
           rm -f "$DEST"
 
-          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            echo "Decoding GOOGLE_SERVICES_JSON_BASE64 -> $DEST"
-            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > "$DEST"
-          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            echo "Writing GOOGLE_SERVICES_JSON -> $DEST"
-            printf '%s' "$GOOGLE_SERVICES_JSON" > "$DEST"
+          # GOOGLE_SERVICES_JSON is the primary secret; the *_BASE64 name is
+          # kept as a fallback for repositories that already stored it that way.
+          SECRET_CONTENT="${GOOGLE_SERVICES_JSON:-}"
+          if [ -z "$SECRET_CONTENT" ] && [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            SECRET_CONTENT="$GOOGLE_SERVICES_JSON_BASE64"
+            echo "Secret dibaca dari GOOGLE_SERVICES_JSON_BASE64."
+          fi
+
+          if [ -z "$SECRET_CONTENT" ]; then
+            echo "has_google_services=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::GOOGLE_SERVICES_JSON kosong: APK dibangun tanpa FCM; aplikasi tetap tidak force close."
+            exit 0
+          fi
+
+          # Sniff the payload: a JSON document starts with `{`, anything else
+          # is decoded as base64. Only whitespace is stripped for the check.
+          FIRST_CHAR=$(printf '%s' "$SECRET_CONTENT" | tr -d '[:space:]' | cut -c1)
+          if [ "$FIRST_CHAR" = "{" ]; then
+            echo "Format terdeteksi: JSON mentah."
+            printf '%s\n' "$SECRET_CONTENT" > "$DEST"
+          else
+            echo "Format terdeteksi: Base64. Mendekode..."
+            if ! printf '%s' "$SECRET_CONTENT" | tr -d '\r\n' | base64 -d > "$DEST" 2>/dev/null; then
+              rm -f "$DEST"
+              echo "::error::GOOGLE_SERVICES_JSON bukan JSON mentah maupun Base64 yang valid."
+              exit 1
+            fi
           fi
 
           if [ ! -s "$DEST" ]; then
             rm -f "$DEST"
-            echo "has_google_services=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::google-services.json tidak ditemukan (GOOGLE_SERVICES_JSON_BASE64 / GOOGLE_SERVICES_JSON kosong). APK tetap dibangun tanpa FCM."
-            exit 0
+            echo "::error::google-services.json kosong setelah diproses dari secret."
+            exit 1
           fi
 
-          python3 - "$DEST" <<'PY'
-          import json, sys
-          path = sys.argv[1]
-          try:
-              with open(path, encoding='utf-8') as handle:
-                  data = json.load(handle)
-          except Exception as exc:
-              raise SystemExit(f"google-services.json tidak valid: {exc}")
-          project_id = (data.get('project_info') or {}).get('project_id')
-          clients = data.get('client') or []
-          packages = [
-              ((client.get('client_info') or {}).get('android_client_info') or {}).get('package_name')
-              for client in clients
-          ]
-          if not project_id:
-              raise SystemExit('google-services.json tidak memuat project_info.project_id')
-          if 'com.allmova.app' not in packages:
-              raise SystemExit(
-                  'google-services.json tidak memuat package com.allmova.app; '
-                  f'packages={packages}'
-              )
-          print(f"google-services.json OK: project={project_id}, packages={packages}")
-          PY
+          # Parse with the same JSON engine the app build uses. A malformed
+          # file would otherwise fail later inside Gradle with a vaguer error.
+          if ! node -e "JSON.parse(require('fs').readFileSync('$DEST','utf8'))"; then
+            rm -f "$DEST"
+            echo "::error::google-services.json yang dihasilkan bukan JSON yang valid."
+            exit 1
+          fi
+
+          # The google-services plugin refuses a project that has no client for
+          # this applicationId, so fail here with a readable message instead.
+          if ! node - "$DEST" <<'JS'
+          const fs = require('fs');
+          const file = process.argv[2];
+          const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+          const packages = (data.client ?? [])
+            .map((client) => client?.client_info?.android_client_info?.package_name)
+            .filter(Boolean);
+          if (!data.project_info?.project_id) {
+            console.error('google-services.json tidak memuat project_info.project_id.');
+            process.exit(1);
+          }
+          if (!packages.includes('com.allmova.app')) {
+            console.error(
+              `google-services.json tidak memuat package com.allmova.app (ditemukan: ${packages.join(', ') || 'tidak ada'}).`,
+            );
+            process.exit(1);
+          }
+          console.log(
+            `google-services.json valid: ${fs.statSync(file).size} bytes, package com.allmova.app terdaftar.`,
+          );
+          JS
+          then
+            rm -f "$DEST"
+            echo "::error::google-services.json tidak memuat project_info.project_id atau package com.allmova.app. Periksa kembali secret GOOGLE_SERVICES_JSON."
+            exit 1
+          fi
 
           echo "has_google_services=true" >> "$GITHUB_OUTPUT"
           ls -l "$DEST"

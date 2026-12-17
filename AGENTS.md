@@ -226,13 +226,19 @@ dev server before building, and delete `.next/` before restarting it afterwards.
 - `src/lib/pushNotifications.ts` + `src/hooks/usePushNotifications.ts` +
   `supabase/functions/send-announcement-push/index.ts` — **Fase 2: FCM push** for announcements.
   `startPushNotifications({ userId, onAnnouncementPush })` is native-only (`Capacitor.isNativePlatform()`):
-  before `register()` it asks the native `AllmovaNotifications.isFirebaseConfigured()` guard
-  (`android/app/src/main/java/com/allmova/app/AllmovaNotificationsPlugin.java`, which checks the
-  `google_app_id` string resource) and skips FCM when the APK was built without
-  `google-services.json`. Calling the native `register()` in that state throws
-  `Default FirebaseApp is not initialized` on Capacitor's plugin thread, which is rethrown as an
-  uncaught `RuntimeException` and force-closes the app; JavaScript `try/catch` cannot stop it.
-  Older APKs without the guard plugin report `null` and also skip registration. It then creates
+  before registering it asks the native `AllmovaNotifications.isFirebaseConfigured()` guard
+  (`android/app/src/main/java/com/allmova/app/AllmovaNotificationsPlugin.java`), which returns
+  `{ configured, reason }` where `reason` is `ready`, `missing_google_app_id` (no
+  `google-services.json` at build time) or `firebase_not_initialized` (the resource exists but
+  `FirebaseApp.getApps()` is empty, checked reflectively because the app module does not compile
+  against firebase-common). `parseFirebaseStatus` only trusts an explicit boolean, so a malformed
+  answer means "unknown" and FCM stays off. Registration then goes through
+  `AllmovaNotifications.registerForPush()`, a native wrapper that invokes the PushNotifications
+  plugin's `register` inside a `try/catch`: Capacitor runs plugin methods on a handler thread and
+  rethrows any exception as an uncaught `RuntimeException`, so a bare `PushNotifications.register()`
+  with `Default FirebaseApp is not initialized` force-closes the app and JavaScript `try/catch`
+  cannot stop it. The token still arrives on the PushNotifications `registration` event. Older
+  APKs without the guard plugin report `null` and also skip registration. It then creates
   the Android channel `allmova_general` (importance HIGH/4, lime light), requests permission,
   then registers. The `registration` listener upserts `public.user_push_tokens`
   (`onConflict: 'token'`, delete-then-insert fallback when the token still belongs to a previous
@@ -448,12 +454,19 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   `capacitor.build.gradle` / `capacitor.settings.gradle`. FCM needs
   `android/app/google-services.json` from the Firebase console (Project settings → Your apps →
   Android `com.allmova.app` → download). The file is gitignored: drop it in for a local build, or
-  set the GitHub Actions repository secret `GOOGLE_SERVICES_JSON` to the raw JSON so
-  `build-apk.yml` writes it before Gradle. Without the file `build.gradle` skips the
-  `google-services` plugin and the APK still builds, but `PushNotifications.register()` becomes a
-  no-op (the warning is logged, the app keeps working). `AndroidManifest.xml` declares
+  set the GitHub Actions repository secret `GOOGLE_SERVICES_JSON` so `build-apk.yml` writes it
+  before Gradle. The injection step accepts the raw JSON or a base64 blob (the first non-space
+  character decides), validates it with `node -e "JSON.parse(...)"`, checks that the project has a
+  `com.allmova.app` client and fails the job on a malformed secret without ever echoing it.
+  Without the file `build.gradle` skips the `google-services` plugin and the APK still builds;
+  `AllmovaNotifications.isFirebaseConfigured()` then reports
+  `missing_google_app_id` and the app skips FCM registration instead of crashing.
+  `AndroidManifest.xml` declares
   `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED` and `SCHEDULE_EXACT_ALARM`; the plugins merge
-  their own receivers/service. Deploy the fan-out function with
+  their own receivers/service (`MessagingService` is `exported="false"`,
+  `LocalNotificationRestoreReceiver` is `exported="false"`), and the app manifest must not
+  redeclare them or the merger conflicts. `npm run test:manifest` enforces that merge contract.
+  Deploy the fan-out function with
   `supabase functions deploy send-announcement-push --no-verify-jwt`, set the
   `FIREBASE_SERVICE_ACCOUNT_JSON` secret (and optionally `ANNOUNCEMENT_WEBHOOK_SECRET`), apply
   `20261218000000_user_push_tokens.sql`, then point the `public.announcements` INSERT Database
@@ -561,6 +574,7 @@ npm run test:mapstyle       # Esri satellite hybrid, MapTiler URLs, cached/offli
 npm run test:icons          # launcher PNGs: A present/centred/unclipped, no anydpi bitmap, monochrome parity (scripts/android-icons.test.mjs)
 npm run test:milestones     # adaptive km intervals, polyline interpolation, pop-up spring/fade, safe area (scripts/route-milestones.test.mjs)
 npm run test:notifications  # workout reminder schedule + FCM payload/token helpers (scripts/notification-push.test.mjs)
+npm run test:manifest       # Android 13/14 manifest merge, google-services gating, CI secret injection (scripts/android-manifest.test.mjs)
 npm test                    # all of the above
 ```
 

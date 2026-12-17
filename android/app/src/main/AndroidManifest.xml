@@ -65,14 +65,21 @@
 
     <!--
       Notification components live in the plugin manifests and merge into this
-      one: @capacitor/push-notifications contributes MessagingService (exported
-      false, MESSAGING_EVENT) and @capacitor/local-notifications contributes its
-      alarm/dismiss/boot receivers plus RECEIVE_BOOT_COMPLETED, WAKE_LOCK and
-      POST_NOTIFICATIONS. The duplicate permission declarations below are a no-op
-      for the manifest merger and keep the app correct if a plugin is removed.
+      one:
+        * @capacitor/push-notifications declares MessagingService
+          (android:exported="false", MESSAGING_EVENT). Its FCM dependency adds
+          FirebaseInitProvider, which initialises the default app only when
+          google-services.json generated `google_app_id` at build time.
+        * @capacitor/local-notifications declares TimedNotificationPublisher,
+          NotificationDismissReceiver and LocalNotificationRestoreReceiver
+          (exported="false", BOOT_COMPLETED/LOCKED_BOOT_COMPLETED) plus
+          RECEIVE_BOOT_COMPLETED, WAKE_LOCK and POST_NOTIFICATIONS.
+      The permission declarations below are duplicates for the manifest merger:
+      they are a no-op today and keep the app correct if a plugin is removed.
       SCHEDULE_EXACT_ALARM is used by the weekly workout reminders; on Android
       12+ the plugin checks canScheduleExactAlarms() and falls back to an
-      inexact alarm when the user denies it.
+      inexact alarm when the user denies it, so USE_EXACT_ALARM (alarm-clock
+      only, Play-policy restricted) is deliberately not declared.
     -->
 
     <!-- Permissions -->
