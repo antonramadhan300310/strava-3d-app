@@ -12,7 +12,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -40,6 +40,23 @@ await writeFile(
     'export const getSupabaseClientOrNull = () => client;',
     'export const isSupabaseConfigured = false;',
     'export const setTestClient = (next) => { client = next; };',
+    '',
+  ].join('\n'),
+);
+
+// The transpiled modules live in the temp dir, so bare `@capacitor/core`
+// imports resolve against this platform-boundary stub instead of the repo.
+const capacitorCoreDir = path.join(tempDir, 'node_modules', '@capacitor', 'core');
+await mkdir(capacitorCoreDir, { recursive: true });
+await writeFile(
+  path.join(capacitorCoreDir, 'package.json'),
+  JSON.stringify({ name: '@capacitor/core', version: '0.0.0', type: 'module', main: 'index.mjs' }),
+);
+await writeFile(
+  path.join(capacitorCoreDir, 'index.mjs'),
+  [
+    "export const Capacitor = { isNativePlatform: () => false, getPlatform: () => 'web' };",
+    'export const registerPlugin = () => ({ isFirebaseConfigured: async () => ({ configured: false }) });',
     '',
   ].join('\n'),
 );
@@ -314,6 +331,19 @@ await test('isUnregisteredTokenError flags FCM UNREGISTERED and 404 only', () =>
     true,
   );
   assert.equal(push.isUnregisteredTokenError(500, { error: 'backend' }), false);
+});
+
+await test('canRegisterForPush only allows native builds with Firebase configured', () => {
+  assert.equal(push.canRegisterForPush(true, true), true);
+  assert.equal(push.canRegisterForPush(true, false), false);
+  assert.equal(push.canRegisterForPush(true, null), false);
+  assert.equal(push.canRegisterForPush(false, true), false);
+});
+
+await test('startPushNotifications is a no-op outside a native app', async () => {
+  const stop = await push.startPushNotifications({ userId: 'user-1' });
+  assert.equal(typeof stop, 'function');
+  stop();
 });
 
 // ---------------------------------------------------------------------------

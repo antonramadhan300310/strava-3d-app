@@ -267,43 +267,49 @@ export type ReminderApplyResult = { scheduled: number; permission: boolean };
 export async function applyWorkoutReminder(
   settings: WorkoutReminderSettings,
 ): Promise<ReminderApplyResult> {
-  const safe = sanitizeWorkoutReminder(settings);
-  const schedule = buildReminderSchedule(safe);
-  await cancelWorkoutReminders();
-  if (schedule.length === 0) return { scheduled: 0, permission: true };
-
-  const plugin = await getLocalNotifications();
-  if (!plugin) return { scheduled: 0, permission: false };
-  if (!(await ensurePermission(plugin))) return { scheduled: 0, permission: false };
-
   try {
-    await plugin.schedule({
-      notifications: schedule.map((entry) => ({
-        id: entry.id,
-        title: entry.title,
-        body: entry.body,
-        schedule: {
-          ...entry.schedule,
-          on: {
-            ...entry.schedule.on,
-            weekday: entry.schedule.on.weekday as Weekday,
+    const safe = sanitizeWorkoutReminder(settings);
+    const schedule = buildReminderSchedule(safe);
+    await cancelWorkoutReminders();
+    if (schedule.length === 0) return { scheduled: 0, permission: true };
+
+    const plugin = await getLocalNotifications();
+    if (!plugin) return { scheduled: 0, permission: false };
+    if (!(await ensurePermission(plugin))) return { scheduled: 0, permission: false };
+
+    try {
+      await plugin.schedule({
+        notifications: schedule.map((entry) => ({
+          id: entry.id,
+          title: entry.title,
+          body: entry.body,
+          schedule: {
+            ...entry.schedule,
+            on: {
+              ...entry.schedule.on,
+              weekday: entry.schedule.on.weekday as Weekday,
+            },
           },
-        },
-      })),
-    });
-    return { scheduled: schedule.length, permission: true };
+        })),
+      });
+      return { scheduled: schedule.length, permission: true };
+    } catch {
+      return { scheduled: 0, permission: true };
+    }
   } catch {
+    // Unexpected failure before the permission check: report "not scheduled"
+    // rather than falsely claiming the user denied notifications.
     return { scheduled: 0, permission: true };
   }
 }
 
 export async function sendTestWorkoutReminder(): Promise<boolean> {
-  const plugin = await getLocalNotifications();
-  if (!plugin) return false;
-  if (!(await ensurePermission(plugin))) return false;
-
-  const test = buildTestReminder();
   try {
+    const plugin = await getLocalNotifications();
+    if (!plugin) return false;
+    if (!(await ensurePermission(plugin))) return false;
+
+    const test = buildTestReminder();
     await plugin.cancel({ notifications: [{ id: test.id }] });
     await plugin.schedule({
       notifications: [

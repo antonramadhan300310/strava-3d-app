@@ -241,6 +241,38 @@ export async function handlePushActionData(
 
 type PushNotificationsPlugin = typeof import('@capacitor/push-notifications').PushNotifications;
 
+type AllmovaNotificationsPlugin = {
+  isFirebaseConfigured(): Promise<{ configured?: boolean }>;
+};
+
+/**
+ * FCM may only be registered when the APK was built with `google-services.json`.
+ * Without it the native `register()` call throws
+ * `Default FirebaseApp is not initialized` on Capacitor's plugin thread, which
+ * force-closes the app and cannot be caught from JavaScript. Older APKs have no
+ * guard plugin, so `null` means "unknown" and registration is skipped rather than
+ * risking a crash.
+ */
+export function canRegisterForPush(
+  isNativePlatform: boolean,
+  firebaseConfigured: boolean | null,
+): boolean {
+  return isNativePlatform && firebaseConfigured === true;
+}
+
+async function readFirebaseConfigured(): Promise<boolean | null> {
+  try {
+    const { Capacitor, registerPlugin } = await import('@capacitor/core');
+    if (!Capacitor.isNativePlatform()) return false;
+    const plugin = registerPlugin<AllmovaNotificationsPlugin>('AllmovaNotifications');
+    const result = await plugin.isFirebaseConfigured();
+    return result?.configured === true;
+  } catch (cause) {
+    console.warn('[push] pemeriksaan konfigurasi Firebase tidak tersedia', cause);
+    return null;
+  }
+}
+
 async function ensureChannel(PushNotifications: PushNotificationsPlugin): Promise<void> {
   try {
     await PushNotifications.createChannel({
@@ -278,6 +310,14 @@ export async function startPushNotifications(
     const { Capacitor } = await import('@capacitor/core');
     if (!Capacitor.isNativePlatform()) return noop;
 
+    const firebaseConfigured = await readFirebaseConfigured();
+    if (!canRegisterForPush(true, firebaseConfigured)) {
+      console.warn(
+        '[push] FCM dinonaktifkan: google-services.json tidak terpasang pada APK ini.',
+      );
+      return noop;
+    }
+
     const { PushNotifications } = await import('@capacitor/push-notifications');
     await ensureChannel(PushNotifications);
 
@@ -301,7 +341,20 @@ export async function startPushNotifications(
       }),
     );
 
-    await PushNotifications.register();
+    try {
+      await PushNotifications.register();
+    } catch (cause) {
+      console.warn('[push] registrasi FCM gagal', cause);
+      for (const handle of handles) {
+        try {
+          void handle.remove();
+        } catch {
+          // Nothing left to clean up.
+        }
+      }
+      return noop;
+    }
+
     return () => {
       for (const handle of handles) {
         try {

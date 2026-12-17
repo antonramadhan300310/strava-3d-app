@@ -79,6 +79,11 @@ export default function WorkoutReminderSection() {
             setNotice({ tone: 'ok', text: 'Jadwal pengingat disimpan di perangkat ini.' });
           }
         }
+      } catch {
+        setNotice({
+          tone: 'error',
+          text: 'Pengingat gagal disimpan di perangkat ini.',
+        });
       } finally {
         setSaving(false);
       }
@@ -110,6 +115,8 @@ export default function WorkoutReminderSection() {
           ? { tone: 'ok', text: 'Tes dikirim. Notifikasi muncul dalam ±3 detik.' }
           : { tone: 'error', text: 'Izin notifikasi ditolak. Aktifkan di pengaturan Android.' },
       );
+    } catch {
+      setNotice({ tone: 'error', text: 'Tes pengingat gagal dijalankan.' });
     } finally {
       setTesting(false);
     }
