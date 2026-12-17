@@ -242,8 +242,30 @@ export async function handlePushActionData(
 type PushNotificationsPlugin = typeof import('@capacitor/push-notifications').PushNotifications;
 
 type AllmovaNotificationsPlugin = {
-  isFirebaseConfigured(): Promise<{ configured?: boolean }>;
+  isFirebaseConfigured(): Promise<{ configured?: boolean; reason?: string }>;
+  /** Runs `PushNotifications.register()` inside a native try/catch. */
+  registerForPush(): Promise<void>;
 };
+
+export type FirebaseStatus = {
+  /** true = ready, false = known-unavailable, null = could not be determined. */
+  configured: boolean | null;
+  reason: string | null;
+};
+
+/**
+ * Normalises the native readiness probe. A malformed or missing payload means
+ * "unknown" (`configured: null`), which never enables registration.
+ */
+export function parseFirebaseStatus(result: unknown): FirebaseStatus {
+  if (!result || typeof result !== 'object') return { configured: null, reason: null };
+  const value = result as { configured?: unknown; reason?: unknown };
+  const reason =
+    typeof value.reason === 'string' && value.reason.trim() ? value.reason.trim() : null;
+  if (value.configured === true) return { configured: true, reason: reason ?? 'ready' };
+  if (value.configured === false) return { configured: false, reason: reason ?? 'not_configured' };
+  return { configured: null, reason };
+}
 
 /**
  * FCM may only be registered when the APK was built with `google-services.json`.
@@ -260,16 +282,15 @@ export function canRegisterForPush(
   return isNativePlatform && firebaseConfigured === true;
 }
 
-async function readFirebaseConfigured(): Promise<boolean | null> {
+async function readFirebaseStatus(): Promise<FirebaseStatus> {
   try {
     const { Capacitor, registerPlugin } = await import('@capacitor/core');
-    if (!Capacitor.isNativePlatform()) return false;
+    if (!Capacitor.isNativePlatform()) return { configured: false, reason: 'web' };
     const plugin = registerPlugin<AllmovaNotificationsPlugin>('AllmovaNotifications');
-    const result = await plugin.isFirebaseConfigured();
-    return result?.configured === true;
+    return parseFirebaseStatus(await plugin.isFirebaseConfigured());
   } catch (cause) {
     console.warn('[push] pemeriksaan konfigurasi Firebase tidak tersedia', cause);
-    return null;
+    return { configured: null, reason: null };
   }
 }
 
@@ -307,13 +328,13 @@ export async function startPushNotifications(
 
   const handles: { remove: () => Promise<void> }[] = [];
   try {
-    const { Capacitor } = await import('@capacitor/core');
+    const { Capacitor, registerPlugin } = await import('@capacitor/core');
     if (!Capacitor.isNativePlatform()) return noop;
 
-    const firebaseConfigured = await readFirebaseConfigured();
-    if (!canRegisterForPush(true, firebaseConfigured)) {
+    const status = await readFirebaseStatus();
+    if (!canRegisterForPush(true, status.configured)) {
       console.warn(
-        '[push] FCM dinonaktifkan: google-services.json tidak terpasang pada APK ini.',
+        `[push] FCM dinonaktifkan (${status.reason ?? 'unknown'}): google-services.json tidak terpasang pada APK ini.`,
       );
       return noop;
     }
@@ -342,7 +363,11 @@ export async function startPushNotifications(
     );
 
     try {
-      await PushNotifications.register();
+      // `PushNotifications.register()` throws on Capacitor's plugin thread when
+      // Firebase is missing, and the bridge rethrows that as an uncaught
+      // RuntimeException. The native wrapper catches it and rejects instead.
+      const guard = registerPlugin<AllmovaNotificationsPlugin>('AllmovaNotifications');
+      await guard.registerForPush();
     } catch (cause) {
       console.warn('[push] registrasi FCM gagal', cause);
       for (const handle of handles) {

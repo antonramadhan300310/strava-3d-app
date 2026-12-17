@@ -23,8 +23,9 @@
     "test:mapstyle": "node scripts/map-style.test.mjs",
     "test:icons": "node scripts/android-icons.test.mjs",
     "brand:android": "node scripts/generate-android-brand-assets.mjs",
-    "test": "npm run test:subscription && npm run test:gpx && npm run test:ota && npm run test:gps && npm run test:power && npm run test:announcements && npm run test:offline && npm run test:place && npm run test:snap && npm run test:route && npm run test:duration && npm run test:flyover && npm run test:mapstyle && npm run test:milestones && npm run test:icons && npm run test:notifications",
-    "test:notifications": "node scripts/notification-push.test.mjs"
+    "test": "npm run test:subscription && npm run test:gpx && npm run test:ota && npm run test:gps && npm run test:power && npm run test:announcements && npm run test:offline && npm run test:place && npm run test:snap && npm run test:route && npm run test:duration && npm run test:flyover && npm run test:mapstyle && npm run test:milestones && npm run test:icons && npm run test:notifications && npm run test:manifest",
+    "test:notifications": "node scripts/notification-push.test.mjs",
+    "test:manifest": "node scripts/android-manifest.test.mjs"
   },
   "dependencies": {
     "@capacitor-community/background-geolocation": "^1.2.24",

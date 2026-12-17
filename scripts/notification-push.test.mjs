@@ -55,8 +55,53 @@ await writeFile(
 await writeFile(
   path.join(capacitorCoreDir, 'index.mjs'),
   [
-    "export const Capacitor = { isNativePlatform: () => false, getPlatform: () => 'web' };",
-    'export const registerPlugin = () => ({ isFirebaseConfigured: async () => ({ configured: false }) });',
+    'export const Capacitor = {',
+    '  isNativePlatform: () => globalThis.__allmovaNative === true,',
+    "  getPlatform: () => 'web',",
+    '};',
+    'export const registerPlugin = (name) => {',
+    '  const factory = globalThis.__allmovaPluginFactory;',
+    '  if (typeof factory === "function") return factory(name);',
+    '  return {',
+    '    isFirebaseConfigured: async () => ({ configured: false, reason: "missing_google_app_id" }),',
+    '    registerForPush: async () => undefined,',
+    '  };',
+    '};',
+    '',
+  ].join('\n'),
+);
+
+// Dynamic `import('@capacitor/push-notifications')` resolves here. The default
+// `register()` throws on purpose: the app must go through the native guard.
+const pushDir = path.join(tempDir, 'node_modules', '@capacitor', 'push-notifications');
+await mkdir(pushDir, { recursive: true });
+await writeFile(
+  path.join(pushDir, 'package.json'),
+  JSON.stringify({
+    name: '@capacitor/push-notifications',
+    version: '0.0.0',
+    type: 'module',
+    main: 'index.mjs',
+  }),
+);
+await writeFile(
+  path.join(pushDir, 'index.mjs'),
+  [
+    'const fallback = {',
+    '  createChannel: async () => undefined,',
+    "  requestPermissions: async () => ({ receive: 'granted' }),",
+    '  addListener: async () => ({ remove: async () => undefined }),',
+    '  register: async () => {',
+    "    throw new Error('PushNotifications.register() must not be called directly');",
+    '  },',
+    '};',
+    'const current = () => globalThis.__allmovaPush ?? fallback;',
+    'export const PushNotifications = {',
+    '  createChannel: (...args) => current().createChannel(...args),',
+    '  requestPermissions: (...args) => current().requestPermissions(...args),',
+    '  addListener: (...args) => current().addListener(...args),',
+    '  register: (...args) => current().register(...args),',
+    '};',
     '',
   ].join('\n'),
 );
@@ -344,6 +389,145 @@ await test('startPushNotifications is a no-op outside a native app', async () =>
   const stop = await push.startPushNotifications({ userId: 'user-1' });
   assert.equal(typeof stop, 'function');
   stop();
+});
+
+// ---------------------------------------------------------------------------
+// Startup crash guard (Default FirebaseApp is not initialized)
+// ---------------------------------------------------------------------------
+function resetNative() {
+  globalThis.__allmovaNative = false;
+  delete globalThis.__allmovaPluginFactory;
+  delete globalThis.__allmovaPush;
+}
+
+function fakePush(calls) {
+  return {
+    createChannel: async (options) => calls.push({ op: 'createChannel', options }),
+    requestPermissions: async () => ({ receive: 'granted' }),
+    addListener: async (event) => {
+      calls.push({ op: 'addListener', event });
+      return { remove: async () => calls.push({ op: 'remove', event }) };
+    },
+    register: async () => calls.push({ op: 'register' }),
+  };
+}
+
+await test('parseFirebaseStatus only trusts an explicit boolean', () => {
+  assert.deepEqual(push.parseFirebaseStatus({ configured: true, reason: 'ready' }), {
+    configured: true,
+    reason: 'ready',
+  });
+  assert.deepEqual(
+    push.parseFirebaseStatus({ configured: false, reason: 'missing_google_app_id' }),
+    { configured: false, reason: 'missing_google_app_id' },
+  );
+  assert.deepEqual(push.parseFirebaseStatus({ configured: true }), {
+    configured: true,
+    reason: 'ready',
+  });
+  assert.deepEqual(push.parseFirebaseStatus({ configured: false }), {
+    configured: false,
+    reason: 'not_configured',
+  });
+  assert.deepEqual(push.parseFirebaseStatus({ configured: 'true' }), {
+    configured: null,
+    reason: null,
+  });
+  assert.deepEqual(push.parseFirebaseStatus(null), { configured: null, reason: null });
+  assert.deepEqual(push.parseFirebaseStatus('ready'), { configured: null, reason: null });
+  assert.deepEqual(push.parseFirebaseStatus({ reason: '   ' }), { configured: null, reason: null });
+});
+
+await test('native startup registers through the guard, never PushNotifications.register()', async () => {
+  const calls = [];
+  let guardCalls = 0;
+  globalThis.__allmovaNative = true;
+  globalThis.__allmovaPluginFactory = (name) => {
+    assert.equal(name, 'AllmovaNotifications');
+    return {
+      isFirebaseConfigured: async () => ({ configured: true, reason: 'ready' }),
+      registerForPush: async () => {
+        guardCalls += 1;
+      },
+    };
+  };
+  globalThis.__allmovaPush = fakePush(calls);
+
+  try {
+    const stop = await push.startPushNotifications({ userId: 'user-1' });
+    assert.equal(typeof stop, 'function');
+    assert.equal(guardCalls, 1);
+    assert.equal(calls.some((entry) => entry.op === 'register'), false);
+    assert.deepEqual(
+      calls.filter((entry) => entry.op === 'addListener').map((entry) => entry.event),
+      ['registration', 'registrationError', 'pushNotificationReceived', 'pushNotificationActionPerformed'],
+    );
+    stop();
+    assert.equal(calls.filter((entry) => entry.op === 'remove').length, 4);
+  } finally {
+    resetNative();
+  }
+});
+
+await test('native startup skips FCM when google-services.json is missing', async () => {
+  const calls = [];
+  let guardCalls = 0;
+  globalThis.__allmovaNative = true;
+  globalThis.__allmovaPluginFactory = () => ({
+    isFirebaseConfigured: async () => ({ configured: false, reason: 'missing_google_app_id' }),
+    registerForPush: async () => {
+      guardCalls += 1;
+    },
+  });
+  globalThis.__allmovaPush = fakePush(calls);
+
+  try {
+    const stop = await push.startPushNotifications({ userId: 'user-2' });
+    assert.equal(typeof stop, 'function');
+    assert.equal(guardCalls, 0);
+    assert.deepEqual(calls, []);
+  } finally {
+    resetNative();
+  }
+});
+
+await test('a missing guard plugin or a rejected registerForPush never throws', async () => {
+  const calls = [];
+  globalThis.__allmovaNative = true;
+  globalThis.__allmovaPluginFactory = () => ({
+    isFirebaseConfigured: async () => {
+      throw new Error('not implemented');
+    },
+    registerForPush: async () => undefined,
+  });
+  globalThis.__allmovaPush = fakePush(calls);
+
+  try {
+    const stop = await push.startPushNotifications({ userId: 'user-3' });
+    assert.equal(typeof stop, 'function');
+    assert.deepEqual(calls, []);
+  } finally {
+    resetNative();
+  }
+
+  const rejectedCalls = [];
+  globalThis.__allmovaNative = true;
+  globalThis.__allmovaPluginFactory = () => ({
+    isFirebaseConfigured: async () => ({ configured: true, reason: 'ready' }),
+    registerForPush: async () => {
+      throw new Error('Default FirebaseApp is not initialized');
+    },
+  });
+  globalThis.__allmovaPush = fakePush(rejectedCalls);
+
+  try {
+    const stop = await push.startPushNotifications({ userId: 'user-4' });
+    assert.equal(typeof stop, 'function');
+    assert.equal(rejectedCalls.filter((entry) => entry.op === 'remove').length, 4);
+    stop();
+  } finally {
+    resetNative();
+  }
 });
 
 // ---------------------------------------------------------------------------

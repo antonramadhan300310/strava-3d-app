@@ -95,6 +95,23 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     lokal mingguan (Senin–Minggu, tanpa internet) dengan tombol **Tes Pengingat** ~3 detik. Tes:
     `npm run test:notifications`. **Wajib build APK baru** (dua plugin Capacitor + izin manifest +
     `google-services.json`).
+13. **Perbaikan force close startup Fase 2 + secret `GOOGLE_SERVICES_JSON` di CI** —
+    `AllmovaNotificationsPlugin` sekarang mengembalikan `{ configured, reason }` dengan tiga status
+    (`ready`, `missing_google_app_id`, `firebase_not_initialized`): selain resource `google_app_id`,
+    plugin memeriksa `FirebaseApp.getApps()` lewat refleksi, karena resource bisa ada walau
+    inisialisasi Firebase gagal. Registrasi FCM tidak lagi memanggil
+    `PushNotifications.register()` langsung; `AllmovaNotifications.registerForPush()` memanggilnya
+    di dalam `try/catch` native sehingga `Default FirebaseApp is not initialized` menjadi
+    *promise rejection*, bukan `RuntimeException` yang mematikan aplikasi (Capacitor melempar ulang
+    exception plugin method di handler thread, jadi `try/catch` JavaScript tidak menolong).
+    `parseFirebaseStatus` hanya percaya boolean eksplisit, jadi jawaban aneh = FCM dimatikan.
+    `.github/workflows/build-apk.yml` menulis `android/app/google-services.json` dari
+    `secrets.GOOGLE_SERVICES_JSON` sebelum Gradle, mendeteksi JSON mentah vs Base64 dari karakter
+    pertama, memvalidasi dengan `node -e "JSON.parse(...)"`, memastikan package `com.allmova.app`
+    terdaftar, dan tidak pernah mencetak isi secret. Manifest sudah diaudit untuk Android 13/14
+    (POST_NOTIFICATIONS, RECEIVE_BOOT_COMPLETED, SCHEDULE_EXACT_ALARM, `foregroundServiceType`;
+    `MessagingService`/receiver lokal tetap `exported="false"` dan tidak diduplikasi di manifest
+    aplikasi). Tes: `npm run test:manifest` + `npm run test:notifications`. **Wajib build APK baru.**
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting
 
@@ -109,6 +126,7 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
 | Peta hitam setelah render | MapLibre CSS memaksa `position: relative` | `FlyoverMap` menaruh div `h-full w-full` di dalam wrapper ber-posisi. |
 | Poster flyover blank di Android | WebGL buffer dibersihkan tiap frame | `preserveDrawingBuffer: true`. |
 | OTA gagal "Checksum required" | capgo 6.53.0 menolak unduh tanpa SHA-256 | `version.json` memuat `checksum`; `downloadOtaBundle` menurunkan checksum dari zip bila manifest lama. |
+| Aplikasi force close saat startup setelah Fase 2 | `PushNotifications.register()` memanggil `FirebaseMessaging.getInstance()` tanpa `google-services.json` → `IllegalStateException` di thread plugin Capacitor, dilempar ulang sebagai `RuntimeException` (tidak bisa ditangkap JS) | Guard native `isFirebaseConfigured` (resource **dan** `FirebaseApp.getApps()`), lalu registrasi lewat wrapper native `registerForPush` yang menangkap `Throwable` dan `call.reject()`. |
 | Ikon launcher hanya latar gelap + pendaran, huruf "A" hilang | Bitmap `ic_launcher_foreground.png` diletakkan di `mipmap-anydpi-v26` → aapt menyimpannya dengan **`DENSITY_ANY` (0xFFFE)** dan loader memakai nilai itu sebagai `BitmapFactory.inDensity`, jadi mark digambar ~0,6 % ukuran | Foreground **hanya** di `mipmap-{mdpi…xxxhdpi}`; `anydpi-v26` khusus XML adaptive-icon. `npm run test:icons` menolak bitmap di `anydpi` dan memeriksa mark benar-benar tergambar di tengah. |
 
 **Aturan proses:** bila PR menyentuh `android/`, **wajib** jalankan
