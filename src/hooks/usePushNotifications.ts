@@ -16,10 +16,15 @@ export function usePushNotifications(
     let cancelled = false;
     let stop: (() => void) | null = null;
 
-    void startPushNotifications({ userId, onAnnouncementPush }).then((unsubscribe) => {
-      if (cancelled) unsubscribe();
-      else stop = unsubscribe;
-    });
+    void startPushNotifications({ userId, onAnnouncementPush })
+      .then((unsubscribe) => {
+        if (cancelled) unsubscribe();
+        else stop = unsubscribe;
+      })
+      .catch((error) => {
+        // Notification setup must never take the app down.
+        console.warn('[push] inisialisasi notifikasi gagal', error);
+      });
 
     return () => {
       cancelled = true;

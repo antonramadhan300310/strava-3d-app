@@ -67,11 +67,13 @@ dependencies {
 
 apply from: 'capacitor.build.gradle'
 
-try {
-    def servicesJSON = file('google-services.json')
-    if (servicesJSON.text) {
-        apply plugin: 'com.google.gms.google-services'
-    }
-} catch(Exception e) {
-    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+def googleServicesFile = file('google-services.json')
+if (googleServicesFile.exists() && googleServicesFile.length() > 0) {
+    apply plugin: 'com.google.gms.google-services'
+    logger.lifecycle("google-services.json found (${googleServicesFile.length()} bytes); Firebase push enabled.")
+} else {
+    logger.lifecycle(
+        "google-services.json not found or empty; google-services plugin not applied. " +
+        "The APK still builds and the app skips FCM registration instead of crashing."
+    )
 }

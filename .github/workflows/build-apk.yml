@@ -29,20 +29,6 @@ jobs:
       - name: Install dependencies
         run: npm install
 
-      # Firebase push needs `android/app/google-services.json`. The file is
-      # gitignored, so CI materialises it from the repository secret. Without
-      # the secret the APK still builds; FCM registration is simply disabled.
-      - name: Inject Firebase google-services.json
-        env:
-          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
-        run: |
-          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
-            echo "Firebase google-services.json written."
-          else
-            echo "::warning::GOOGLE_SERVICES_JSON is not set - push notifications will be disabled in this APK."
-          fi
-
       - name: Build Next.js static web
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
@@ -59,6 +45,62 @@ jobs:
             npx cap add android
           fi
           npx cap sync android
+
+      # Firebase push needs `android/app/google-services.json`. The file is
+      # gitignored, so CI materialises it from a repository secret AFTER
+      # `cap sync` (so nothing overwrites it) and BEFORE Gradle runs. Accept
+      # either a base64 blob or the raw JSON. Without the secret the APK still
+      # builds; the app then skips FCM registration instead of crashing.
+      - name: Inject Firebase google-services.json
+        id: google_services
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          DEST="android/app/google-services.json"
+          rm -f "$DEST"
+
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "Decoding GOOGLE_SERVICES_JSON_BASE64 -> $DEST"
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > "$DEST"
+          elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "Writing GOOGLE_SERVICES_JSON -> $DEST"
+            printf '%s' "$GOOGLE_SERVICES_JSON" > "$DEST"
+          fi
+
+          if [ ! -s "$DEST" ]; then
+            rm -f "$DEST"
+            echo "has_google_services=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::google-services.json tidak ditemukan (GOOGLE_SERVICES_JSON_BASE64 / GOOGLE_SERVICES_JSON kosong). APK tetap dibangun tanpa FCM."
+            exit 0
+          fi
+
+          python3 - "$DEST" <<'PY'
+          import json, sys
+          path = sys.argv[1]
+          try:
+              with open(path, encoding='utf-8') as handle:
+                  data = json.load(handle)
+          except Exception as exc:
+              raise SystemExit(f"google-services.json tidak valid: {exc}")
+          project_id = (data.get('project_info') or {}).get('project_id')
+          clients = data.get('client') or []
+          packages = [
+              ((client.get('client_info') or {}).get('android_client_info') or {}).get('package_name')
+              for client in clients
+          ]
+          if not project_id:
+              raise SystemExit('google-services.json tidak memuat project_info.project_id')
+          if 'com.allmova.app' not in packages:
+              raise SystemExit(
+                  'google-services.json tidak memuat package com.allmova.app; '
+                  f'packages={packages}'
+              )
+          print(f"google-services.json OK: project={project_id}, packages={packages}")
+          PY
+
+          echo "has_google_services=true" >> "$GITHUB_OUTPUT"
+          ls -l "$DEST"
 
       - name: Decode Android Keystore
         id: keystore
@@ -81,9 +123,16 @@ jobs:
           fi
 
       - name: Build APK
+        env:
+          HAS_GOOGLE_SERVICES: ${{ steps.google_services.outputs.has_google_services }}
         run: |
           cd android
           chmod +x gradlew
+          if [ "$HAS_GOOGLE_SERVICES" = "true" ]; then
+            echo "google-services.json terpasang: build APK dengan FCM."
+          else
+            echo "::warning::google-services.json tidak terpasang: build APK tanpa FCM (aplikasi tidak akan crash)."
+          fi
           if [ "${{ steps.keystore.outputs.has_keystore }}" = "true" ]; then
             ./gradlew assembleRelease
           else

@@ -226,8 +226,15 @@ dev server before building, and delete `.next/` before restarting it afterwards.
 - `src/lib/pushNotifications.ts` + `src/hooks/usePushNotifications.ts` +
   `supabase/functions/send-announcement-push/index.ts` — **Fase 2: FCM push** for announcements.
   `startPushNotifications({ userId, onAnnouncementPush })` is native-only (`Capacitor.isNativePlatform()`):
-  it creates the Android channel `allmova_general` (importance HIGH/4, lime light), requests
-  permission, then registers. The `registration` listener upserts `public.user_push_tokens`
+  before `register()` it asks the native `AllmovaNotifications.isFirebaseConfigured()` guard
+  (`android/app/src/main/java/com/allmova/app/AllmovaNotificationsPlugin.java`, which checks the
+  `google_app_id` string resource) and skips FCM when the APK was built without
+  `google-services.json`. Calling the native `register()` in that state throws
+  `Default FirebaseApp is not initialized` on Capacitor's plugin thread, which is rethrown as an
+  uncaught `RuntimeException` and force-closes the app; JavaScript `try/catch` cannot stop it.
+  Older APKs without the guard plugin report `null` and also skip registration. It then creates
+  the Android channel `allmova_general` (importance HIGH/4, lime light), requests permission,
+  then registers. The `registration` listener upserts `public.user_push_tokens`
   (`onConflict: 'token'`, delete-then-insert fallback when the token still belongs to a previous
   account); `pushNotificationReceived` calls `AnnouncementsContext.refresh()` so the bell badge
   rises while the app is open; `pushNotificationActionPerformed` runs `parsePushActionData` and
