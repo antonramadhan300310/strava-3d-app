@@ -1,3 +1,4 @@
+import type { PermissionState } from '@capacitor/core';
 import { readUserStorage, writeUserStorage } from './userStorage';
 import type { Weekday } from '@capacitor/local-notifications';
 
@@ -12,8 +13,15 @@ import type { Weekday } from '@capacitor/local-notifications';
 export const WORKOUT_REMINDER_STORAGE_KEY = 'tracker3d_workout_reminder_v1';
 /** Stable ids so re-scheduling replaces the previous alarms. */
 export const REMINDER_NOTIFICATION_ID_BASE = 4310;
-export const REMINDER_TEST_NOTIFICATION_ID = 4309;
+export const REMINDER_TEST_NOTIFICATION_ID = 99001;
 export const REMINDER_TEST_DELAY_MS = 3000;
+/**
+ * A dedicated channel so Android cannot reuse the plugin's old, silent
+ * `IMPORTANCE_DEFAULT` channel. `v2` also bypasses an already-created channel
+ * whose importance the user may have lowered.
+ */
+export const WORKOUT_REMINDER_CHANNEL_ID = 'allmova_workout_reminder_v2';
+export const WORKOUT_REMINDER_CHANNEL_NAME = 'Pengingat Olahraga';
 
 export type WorkoutReminderSettings = {
   enabled: boolean;
@@ -44,6 +52,7 @@ export type ReminderNotification = {
   id: number;
   title: string;
   body: string;
+  channelId: string;
   schedule: {
     on: { weekday: number; hour: number; minute: number };
     repeats: boolean;
@@ -55,7 +64,11 @@ export type TestReminderNotification = {
   id: number;
   title: string;
   body: string;
-  schedule: { at: Date; allowWhileIdle: boolean };
+  channelId: string;
+  /** No `allowWhileIdle`: on Android 12+ without exact-alarm access the plugin
+   * would switch to the rate-limited `setAndAllowWhileIdle`, delaying a 3 s
+   * test by up to 9 minutes. */
+  schedule: { at: Date };
 };
 
 function clampInteger(value: unknown, min: number, max: number, fallback: number): number {
@@ -142,6 +155,7 @@ export function buildReminderSchedule(
     id: reminderNotificationId(isoDay),
     title: 'Waktunya Olahraga 💪',
     body: 'Pengingat ALLMOVA: luangkan waktu untuk bergerak hari ini.',
+    channelId: WORKOUT_REMINDER_CHANNEL_ID,
     schedule: {
       on: {
         weekday: capacitorWeekday(isoDay),
@@ -206,7 +220,8 @@ export function buildTestReminder(
     id: REMINDER_TEST_NOTIFICATION_ID,
     title: 'Tes Pengingat ALLMOVA',
     body: 'Pengingat olahraga berfungsi. Notifikasi seperti ini akan muncul sesuai jadwalmu.',
-    schedule: { at: new Date(now + delayMs), allowWhileIdle: true },
+    channelId: WORKOUT_REMINDER_CHANNEL_ID,
+    schedule: { at: new Date(now + delayMs) },
   };
 }
 
@@ -234,14 +249,86 @@ async function getLocalNotifications(): Promise<LocalNotificationsPlugin | null>
   }
 }
 
-async function ensurePermission(plugin: LocalNotificationsPlugin): Promise<boolean> {
+/** Capacitor rejects with an Error whose `message` is the native reason. */
+export function describeReminderError(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  if (typeof error === 'string' && error.trim()) return error.trim();
+  if (error && typeof error === 'object' && 'message' in error) {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === 'string' && message.trim()) return message.trim();
+  }
+  return 'Kesalahan tidak diketahui.';
+}
+
+/**
+ * Android 8+ only shows a heads-up banner for a channel with IMPORTANCE_HIGH
+ * or above. The plugin creates its own `IMPORTANCE_DEFAULT` channel, so the
+ * reminder must register a dedicated channel *before* scheduling.
+ * `ready` is false on iOS and Android < 8 (both use the system default);
+ * `error` carries the original native message when registration really failed.
+ */
+export type ReminderChannelOutcome = { ready: boolean; error: string | null };
+
+export async function ensureWorkoutReminderChannel(
+  plugin: LocalNotificationsPlugin,
+): Promise<ReminderChannelOutcome> {
+  try {
+    const { Capacitor } = await import('@capacitor/core');
+    if (!Capacitor.isNativePlatform()) return { ready: false, error: null };
+    await plugin.createChannel({
+      id: WORKOUT_REMINDER_CHANNEL_ID,
+      name: WORKOUT_REMINDER_CHANNEL_NAME,
+      description: 'Pengingat jadwal olahraga ALLMOVA',
+      importance: 4,
+      visibility: 1,
+      sound: 'default',
+      vibration: true,
+      lights: true,
+      lightColor: '#B9F51E',
+    });
+    return { ready: true, error: null };
+  } catch (error) {
+    const message = describeReminderError(error);
+    // Android < 8 and iOS have no channels; the system default is used.
+    return { ready: false, error: /not available/i.test(message) ? null : message };
+  }
+}
+
+/**
+ * Diagnostic only. `checkExactNotificationSetting()` exists in plugin 6.x but
+ * not in older APKs, so it is feature-detected and never requested. The app
+ * must not send the user to a settings page that may not exist.
+ */
+export async function readExactAlarmStatus(
+  plugin: LocalNotificationsPlugin,
+): Promise<PermissionState | null> {
+  const check = (plugin as Partial<LocalNotificationsPlugin>).checkExactNotificationSetting;
+  if (typeof check !== 'function') return null;
+  try {
+    const status = await check.call(plugin);
+    const value = status?.exact_alarm;
+    return value === 'granted' ||
+      value === 'denied' ||
+      value === 'prompt' ||
+      value === 'prompt-with-rationale'
+      ? value
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+type PermissionOutcome = { granted: boolean; error: string | null };
+
+async function ensurePermission(plugin: LocalNotificationsPlugin): Promise<PermissionOutcome> {
   try {
     const current = await plugin.checkPermissions();
-    if (current.display === 'granted') return true;
+    if (current.display === 'granted') return { granted: true, error: null };
     const requested = await plugin.requestPermissions();
-    return requested.display === 'granted';
-  } catch {
-    return false;
+    if (requested.display === 'granted') return { granted: true, error: null };
+    return { granted: false, error: 'Izin notifikasi ditolak.' };
+  } catch (error) {
+    return { granted: false, error: describeReminderError(error) };
   }
 }
 
@@ -257,7 +344,16 @@ export async function cancelWorkoutReminders(): Promise<void> {
   }
 }
 
-export type ReminderApplyResult = { scheduled: number; permission: boolean };
+export type ReminderApplyResult = {
+  scheduled: number;
+  permission: boolean;
+  channelReady: boolean;
+  exactAlarm: PermissionState | null;
+  /** Original `createChannel` message when the channel could not be created. */
+  channelError: string | null;
+  /** Original plugin/native message when scheduling failed. */
+  error: string | null;
+};
 
 /**
  * Replaces the previous alarms with the new schedule. Returns the number of
@@ -267,49 +363,128 @@ export type ReminderApplyResult = { scheduled: number; permission: boolean };
 export async function applyWorkoutReminder(
   settings: WorkoutReminderSettings,
 ): Promise<ReminderApplyResult> {
+  const safe = sanitizeWorkoutReminder(settings);
+  const schedule = buildReminderSchedule(safe);
+  await cancelWorkoutReminders();
+  if (schedule.length === 0) {
+    return {
+      scheduled: 0,
+      permission: true,
+      channelReady: false,
+      exactAlarm: null,
+      channelError: null,
+      error: null,
+    };
+  }
+
+  const plugin = await getLocalNotifications();
+  if (!plugin) {
+    return {
+      scheduled: 0,
+      permission: false,
+      channelReady: false,
+      exactAlarm: null,
+      channelError: null,
+      error: null,
+    };
+  }
+
+  const channel = await ensureWorkoutReminderChannel(plugin);
+  const permission = await ensurePermission(plugin);
+  const exactAlarm = await readExactAlarmStatus(plugin);
+  if (!permission.granted) {
+    return {
+      scheduled: 0,
+      permission: false,
+      channelReady: channel.ready,
+      exactAlarm,
+      channelError: channel.error,
+      error: permission.error,
+    };
+  }
+
   try {
-    const safe = sanitizeWorkoutReminder(settings);
-    const schedule = buildReminderSchedule(safe);
-    await cancelWorkoutReminders();
-    if (schedule.length === 0) return { scheduled: 0, permission: true };
-
-    const plugin = await getLocalNotifications();
-    if (!plugin) return { scheduled: 0, permission: false };
-    if (!(await ensurePermission(plugin))) return { scheduled: 0, permission: false };
-
-    try {
-      await plugin.schedule({
-        notifications: schedule.map((entry) => ({
-          id: entry.id,
-          title: entry.title,
-          body: entry.body,
-          schedule: {
-            ...entry.schedule,
-            on: {
-              ...entry.schedule.on,
-              weekday: entry.schedule.on.weekday as Weekday,
-            },
+    await plugin.schedule({
+      notifications: schedule.map((entry) => ({
+        id: entry.id,
+        title: entry.title,
+        body: entry.body,
+        // Without a registered channel Android 8+ silently drops the
+        // notification, so fall back to the plugin's default channel.
+        ...(channel.ready ? { channelId: WORKOUT_REMINDER_CHANNEL_ID } : {}),
+        schedule: {
+          ...entry.schedule,
+          on: {
+            ...entry.schedule.on,
+            weekday: entry.schedule.on.weekday as Weekday,
           },
-        })),
-      });
-      return { scheduled: schedule.length, permission: true };
-    } catch {
-      return { scheduled: 0, permission: true };
-    }
-  } catch {
-    // Unexpected failure before the permission check: report "not scheduled"
-    // rather than falsely claiming the user denied notifications.
-    return { scheduled: 0, permission: true };
+        },
+      })),
+    });
+    return {
+      scheduled: schedule.length,
+      permission: true,
+      channelReady: channel.ready,
+      exactAlarm,
+      channelError: channel.error,
+      error: null,
+    };
+  } catch (error) {
+    return {
+      scheduled: 0,
+      permission: true,
+      channelReady: channel.ready,
+      exactAlarm,
+      channelError: channel.error,
+      error: describeReminderError(error),
+    };
   }
 }
 
-export async function sendTestWorkoutReminder(): Promise<boolean> {
-  try {
-    const plugin = await getLocalNotifications();
-    if (!plugin) return false;
-    if (!(await ensurePermission(plugin))) return false;
+export type TestReminderResult = {
+  /** True only when the notification is registered in `getPending()`. */
+  ok: boolean;
+  pending: boolean;
+  permission: boolean;
+  channelReady: boolean;
+  exactAlarm: PermissionState | null;
+  /** Original `createChannel` message when the channel could not be created. */
+  channelError: string | null;
+  /** Original plugin/native message when scheduling or verification failed. */
+  error: string | null;
+};
 
-    const test = buildTestReminder();
+export async function sendTestWorkoutReminder(): Promise<TestReminderResult> {
+  const plugin = await getLocalNotifications();
+  if (!plugin) {
+    return {
+      ok: false,
+      pending: false,
+      permission: false,
+      channelReady: false,
+      exactAlarm: null,
+      channelError: null,
+      error: null,
+    };
+  }
+
+  const channel = await ensureWorkoutReminderChannel(plugin);
+  const permission = await ensurePermission(plugin);
+  const exactAlarm = await readExactAlarmStatus(plugin);
+  if (!permission.granted) {
+    return {
+      ok: false,
+      pending: false,
+      permission: false,
+      channelReady: channel.ready,
+      exactAlarm,
+      channelError: channel.error,
+      error: permission.error,
+    };
+  }
+
+  const test = buildTestReminder();
+  try {
     await plugin.cancel({ notifications: [{ id: test.id }] });
     await plugin.schedule({
       notifications: [
@@ -317,14 +492,76 @@ export async function sendTestWorkoutReminder(): Promise<boolean> {
           id: test.id,
           title: test.title,
           body: test.body,
+          ...(channel.ready ? { channelId: WORKOUT_REMINDER_CHANNEL_ID } : {}),
           schedule: test.schedule,
         },
       ],
     });
-    return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return {
+      ok: false,
+      pending: false,
+      permission: true,
+      channelReady: channel.ready,
+      exactAlarm,
+      channelError: channel.error,
+      error: describeReminderError(error),
+    };
   }
+
+  try {
+    const pendingResult = await plugin.getPending();
+    const pending = pendingResult.notifications.some((entry) => entry.id === test.id);
+    return {
+      ok: pending,
+      pending,
+      permission: true,
+      channelReady: channel.ready,
+      exactAlarm,
+      channelError: channel.error,
+      error: pending ? null : 'Notifikasi tidak terdaftar di getPending().',
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      pending: false,
+      permission: true,
+      channelReady: channel.ready,
+      exactAlarm,
+      channelError: channel.error,
+      error: describeReminderError(error),
+    };
+  }
+}
+
+export type ReminderNotice = { tone: 'ok' | 'error'; text: string };
+
+export function describeTestReminderResult(result: TestReminderResult): ReminderNotice {
+  if (!result.permission) {
+    return {
+      tone: 'error',
+      text: result.error ?? 'Izin notifikasi ditolak. Aktifkan izin Notifikasi di pengaturan Android.',
+    };
+  }
+  if (!result.ok) {
+    const detail = result.error ? ` (${result.error})` : '';
+    return { tone: 'error', text: `Tes pengingat gagal dijadwalkan${detail}.` };
+  }
+  const exact =
+    result.exactAlarm === 'denied'
+      ? ' Izin alarm presisi belum aktif, jadi Android bisa menunda tayangnya.'
+      : result.exactAlarm === 'granted'
+        ? ' Izin alarm presisi aktif.'
+        : '';
+  const channel = result.channelError
+    ? ` Channel notifikasi gagal dibuat (${result.channelError}); banner mungkin tidak muncul.`
+    : result.channelReady
+      ? ''
+      : ' Channel high-importance tidak tersedia; Android memakai channel default.';
+  return {
+    tone: 'ok',
+    text: `Tes pengingat dijadwalkan dalam 3 detik — minimize aplikasi untuk melihat banner.${exact}${channel}`,
+  };
 }
 
 /** Persists the settings and re-applies the alarms in one step. */

@@ -7,6 +7,7 @@ import { useAuth } from '@/context/AuthContext';
 import {
   DEFAULT_WORKOUT_REMINDER,
   WORKOUT_REMINDER_DAYS,
+  describeTestReminderResult,
   formatReminderDays,
   formatReminderTime,
   loadWorkoutReminder,
@@ -17,7 +18,7 @@ import {
   type WorkoutReminderSettings,
 } from '@/lib/workoutReminder';
 
-const NOTICE_MS = 4000;
+const NOTICE_MS = 7000;
 
 export default function WorkoutReminderSection() {
   const { user } = useAuth();
@@ -68,7 +69,12 @@ export default function WorkoutReminderSection() {
           } else if (!saved.result.permission) {
             setNotice({
               tone: 'error',
-              text: 'Izin notifikasi ditolak. Aktifkan di pengaturan Android.',
+              text: saved.result.error ?? 'Izin notifikasi ditolak. Aktifkan di pengaturan Android.',
+            });
+          } else if (saved.result.error) {
+            setNotice({
+              tone: 'error',
+              text: `Jadwal pengingat gagal: ${saved.result.error}`,
             });
           } else if (saved.result.scheduled === 0) {
             setNotice({
@@ -76,7 +82,17 @@ export default function WorkoutReminderSection() {
               text: 'Jadwal belum tersimpan. Periksa izin notifikasi & alarm di pengaturan Android.',
             });
           } else {
-            setNotice({ tone: 'ok', text: 'Jadwal pengingat disimpan di perangkat ini.' });
+            const exactNote =
+              saved.result.exactAlarm === 'denied'
+                ? ' Izin alarm presisi belum aktif; Android bisa menunda notifikasi.'
+                : '';
+            const channelNote = saved.result.channelError
+              ? ` Channel notifikasi gagal dibuat (${saved.result.channelError}).`
+              : '';
+            setNotice({
+              tone: 'ok',
+              text: `Jadwal pengingat disimpan di perangkat ini.${exactNote}${channelNote}`,
+            });
           }
         }
       } catch {
@@ -109,12 +125,8 @@ export default function WorkoutReminderSection() {
     setTesting(true);
     setNotice(null);
     try {
-      const sent = await sendTestWorkoutReminder();
-      setNotice(
-        sent
-          ? { tone: 'ok', text: 'Tes dikirim. Notifikasi muncul dalam ±3 detik.' }
-          : { tone: 'error', text: 'Izin notifikasi ditolak. Aktifkan di pengaturan Android.' },
-      );
+      const result = await sendTestWorkoutReminder();
+      setNotice(describeTestReminderResult(result));
     } catch {
       setNotice({ tone: 'error', text: 'Tes pengingat gagal dijalankan.' });
     } finally {
