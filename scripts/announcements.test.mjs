@@ -35,10 +35,17 @@ const transpile = async (name) => {
   );
 };
 
-// The test only reads; an unconfigured project is the offline path.
+// The test only reads; an unconfigured project is the offline path. A fake
+// client can be injected to exercise the Realtime subscription.
 await writeFile(
   path.join(tempDir, 'supabase.mjs'),
-  'export const getSupabaseClientOrNull = () => null;\nexport const isSupabaseConfigured = false;\n',
+  [
+    'let client = null;',
+    'export const getSupabaseClientOrNull = () => client;',
+    'export const isSupabaseConfigured = false;',
+    'export const setTestClient = (next) => { client = next; };',
+    '',
+  ].join('\n'),
 );
 
 const store = new Map();
@@ -80,7 +87,15 @@ try {
     writeLastSeenAnnouncementAt,
     formatAnnouncementTime,
     fetchAnnouncements,
+    isSafeAnnouncementUrl,
+    resolveAnnouncementTab,
+    announcementActionLabel,
+    applyAnnouncementChange,
+    subscribeToAnnouncementChanges,
   } = await import(pathToFileURL(path.join(tempDir, 'announcements.mjs')).href);
+  const { setTestClient } = await import(
+    pathToFileURL(path.join(tempDir, 'supabase.mjs')).href
+  );
 
   const NEWER = Date.parse('2026-11-27T04:00:00.123Z');
   const OLDER = Date.parse('2026-11-20T09:30:00Z');
@@ -177,6 +192,207 @@ try {
     assert.equal(formatAnnouncementTime(now - 30 * 3600_000, now), 'Kemarin');
     assert.match(formatAnnouncementTime(now - 90 * 24 * 3600_000, now), /2026/);
     assert.equal(formatAnnouncementTime(null, now), '');
+  });
+
+  await check('action columns map to a CTA', () => {
+    const entry = toAnnouncement({
+      id: 'ota-1',
+      title: 'Pembaruan ALLMOVA',
+      body: 'Versi baru tersedia.',
+      kind: 'ota',
+      action_type: 'ota_check',
+      action_label: 'Cek Pembaruan',
+      created_at: '2026-11-27T04:00:00Z',
+    });
+    assert.equal(entry.kind, 'ota');
+    assert.equal(entry.actionType, 'ota_check');
+    assert.equal(entry.actionUrl, null);
+    assert.equal(entry.actionLabel, 'Cek Pembaruan');
+    assert.equal(announcementActionLabel(entry), 'Cek Pembaruan');
+  });
+
+  await check('a URL-only row still becomes a link card', () => {
+    const entry = toAnnouncement({
+      title: 'Panduan',
+      action_url: 'https://allmova.vercel.app/tutorial',
+    });
+    assert.equal(entry.actionType, 'url');
+    assert.equal(entry.actionUrl, 'https://allmova.vercel.app/tutorial');
+    assert.equal(entry.actionLabel, null);
+    assert.equal(announcementActionLabel(entry), 'Buka Tautan');
+  });
+
+  await check('tab targets are normalised and validated', () => {
+    for (const [raw, expected] of [
+      ['routes', 'routes'],
+      ['/routes', 'routes'],
+      ['#/record', 'record'],
+      ['tab:activities', 'activities'],
+      ['TAB:ROUTES', 'routes'],
+    ]) {
+      assert.equal(resolveAnnouncementTab(raw), expected);
+    }
+    assert.equal(resolveAnnouncementTab('settings'), null);
+    assert.equal(resolveAnnouncementTab(null), null);
+
+    const entry = toAnnouncement({ title: 'Lihat rute', action_type: 'tab', action_url: '/routes' });
+    assert.equal(entry.actionType, 'tab');
+    assert.equal(entry.actionUrl, 'routes');
+    assert.equal(announcementActionLabel(entry), 'Buka');
+
+    const broken = toAnnouncement({ title: 'Rusak', action_type: 'tab', action_url: 'nope' });
+    assert.equal(broken.actionType, null);
+    assert.equal(broken.actionUrl, null);
+  });
+
+  await check('unsafe or unusable CTAs are dropped', () => {
+    assert.equal(isSafeAnnouncementUrl('https://example.com'), true);
+    assert.equal(isSafeAnnouncementUrl('http://example.com'), true);
+    assert.equal(isSafeAnnouncementUrl('javascript:alert(1)'), false);
+    assert.equal(isSafeAnnouncementUrl('  '), false);
+    assert.equal(isSafeAnnouncementUrl(null), false);
+
+    const unsafe = toAnnouncement({
+      title: 'X',
+      action_type: 'url',
+      action_url: 'javascript:alert(1)',
+    });
+    assert.equal(unsafe.actionType, null);
+    assert.equal(unsafe.actionUrl, null);
+    assert.equal(unsafe.actionLabel, null);
+
+    const unknown = toAnnouncement({ title: 'X', action_type: 'download' });
+    assert.equal(unknown.actionType, null);
+    assert.equal(announcementActionLabel(unknown), null);
+  });
+
+  await check('rows without action columns keep working', () => {
+    const entry = toAnnouncement({ id: 'old', title: 'Lama', body: 'Tanpa aksi' });
+    assert.equal(entry.actionType, null);
+    assert.equal(entry.actionUrl, null);
+    assert.equal(entry.actionLabel, null);
+    assert.equal(announcementActionLabel(entry), null);
+  });
+
+  const card = (id, createdAtMs) => ({
+    id,
+    title: id,
+    body: '',
+    createdAtMs,
+    kind: 'info',
+    actionType: null,
+    actionUrl: null,
+    actionLabel: null,
+  });
+
+  await check('a realtime INSERT/UPDATE keeps the list sorted', () => {
+    const base = [card('a', OLDER)];
+    const inserted = applyAnnouncementChange(base, {
+      eventType: 'INSERT',
+      newRow: { id: 'b', title: 'Baru', created_at: new Date(NEWER).toISOString() },
+      oldRow: {},
+    });
+    assert.deepEqual(inserted.map((entry) => entry.id), ['b', 'a']);
+
+    const updated = applyAnnouncementChange(inserted, {
+      eventType: 'UPDATE',
+      newRow: { id: 'a', title: 'Diperbarui', created_at: new Date(NEWER + 1000).toISOString() },
+      oldRow: { id: 'a' },
+    });
+    assert.deepEqual(updated.map((entry) => entry.id), ['a', 'b']);
+    assert.equal(updated[0].title, 'Diperbarui');
+  });
+
+  await check('deactivating or deleting a row removes it from the badge', () => {
+    const base = [card('a', OLDER), card('b', NEWER)];
+    const deactivated = applyAnnouncementChange(base, {
+      eventType: 'UPDATE',
+      newRow: { id: 'a', is_active: false, title: 'Lama' },
+      oldRow: { id: 'a' },
+    });
+    assert.deepEqual(deactivated.map((entry) => entry.id), ['b']);
+
+    const deleted = applyAnnouncementChange(base, {
+      eventType: 'DELETE',
+      newRow: null,
+      oldRow: { id: 'b' },
+    });
+    assert.deepEqual(deleted.map((entry) => entry.id), ['a']);
+
+    assert.strictEqual(
+      applyAnnouncementChange(base, { eventType: 'DELETE', newRow: null, oldRow: {} }),
+      base,
+    );
+  });
+
+  await check('realtime events respect the list cap', () => {
+    const base = [card('a', OLDER)];
+    const next = applyAnnouncementChange(
+      base,
+      {
+        eventType: 'INSERT',
+        newRow: { id: 'b', title: 'Baru', created_at: new Date(NEWER).toISOString() },
+        oldRow: {},
+      },
+      1,
+    );
+    assert.deepEqual(next.map((entry) => entry.id), ['b']);
+  });
+
+  await check('the realtime channel is subscribed and cleaned up', () => {
+    const events = [];
+    let removed = null;
+    const fakeClient = {
+      channel(name) {
+        const channel = {
+          name,
+          handlers: [],
+          on(event, filter, callback) {
+            this.handlers.push({ event, filter, callback });
+            return this;
+          },
+          subscribe() {
+            return this;
+          },
+        };
+        fakeClient.lastChannel = channel;
+        return channel;
+      },
+      removeChannel(channel) {
+        removed = channel;
+        return Promise.resolve('ok');
+      },
+    };
+
+    setTestClient(fakeClient);
+    const unsubscribe = subscribeToAnnouncementChanges((change) => events.push(change));
+    const channel = fakeClient.lastChannel;
+    assert.equal(channel.name, 'announcements-realtime');
+    assert.equal(channel.handlers.length, 1);
+    assert.equal(channel.handlers[0].event, 'postgres_changes');
+    assert.deepEqual(channel.handlers[0].filter, {
+      event: '*',
+      schema: 'public',
+      table: 'announcements',
+    });
+
+    channel.handlers[0].callback({
+      eventType: 'INSERT',
+      new: { id: 'rt', title: 'Realtime' },
+      old: {},
+    });
+    channel.handlers[0].callback({ eventType: 'DELETE', new: {}, old: { id: 'rt' } });
+    channel.handlers[0].callback({ eventType: 'PING' });
+    assert.deepEqual(events.map((entry) => entry.eventType), ['INSERT', 'DELETE']);
+    assert.equal(events[0].newRow.id, 'rt');
+    assert.equal(events[1].oldRow.id, 'rt');
+
+    unsubscribe();
+    assert.equal(removed, channel);
+
+    // Unconfigured project: subscribing is a no-op, never a throw.
+    setTestClient(null);
+    assert.equal(typeof subscribeToAnnouncementChanges(() => {}), 'function');
   });
 
   await check('an unconfigured project shows an empty inbox, not an error', async () => {

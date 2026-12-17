@@ -2,15 +2,24 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bell, BellOff, Loader2, Megaphone, RefreshCw, X } from 'lucide-react';
+import { ArrowRight, Bell, BellOff, Loader2, Megaphone, RefreshCw, X } from 'lucide-react';
 import { useAnnouncements } from '@/context/AnnouncementsContext';
-import { formatAnnouncementTime, type Announcement, type AnnouncementKind } from '@/lib/announcements';
+import {
+  announcementActionLabel,
+  formatAnnouncementTime,
+  resolveAnnouncementTab,
+  type Announcement,
+  type AnnouncementKind,
+} from '@/lib/announcements';
+import { openAnnouncementUrl } from '@/lib/announcementActions';
+import { requestOtaCheck, requestTabNavigation } from '@/lib/appEvents';
 
 const KIND_STYLES: Record<AnnouncementKind, string> = {
   info: 'bg-sky-400/15 text-sky-300',
   warning: 'bg-amber-400/15 text-amber-300',
   success: 'bg-emerald-400/15 text-emerald-300',
   promo: 'bg-[#B9F51E]/15 text-[#B9F51E]',
+  ota: 'bg-[#B9F51E]/20 text-[#B9F51E]',
 };
 
 type Props = {
@@ -32,6 +41,24 @@ export default function NotificationBell({ variant = 'floating' }: Props) {
   }, [announcements, markAllSeen, refresh]);
 
   const closeSheet = useCallback(() => setOpen(false), []);
+
+  // The sheet closes first: an OTA reload or a Custom Tab must not happen
+  // behind an open dialog.
+  const handleAction = useCallback((entry: Announcement) => {
+    setOpen(false);
+    if (entry.actionType === 'ota_check') {
+      requestOtaCheck();
+      return;
+    }
+    if (entry.actionType === 'url' && entry.actionUrl) {
+      void openAnnouncementUrl(entry.actionUrl);
+      return;
+    }
+    if (entry.actionType === 'tab') {
+      const tab = resolveAnnouncementTab(entry.actionUrl);
+      if (tab) requestTabNavigation(tab);
+    }
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -154,7 +181,7 @@ export default function NotificationBell({ variant = 'floating' }: Props) {
                 {announcements.length > 0 && (
                   <ul className="flex flex-col gap-2">
                     {announcements.map((entry) => (
-                      <AnnouncementCard key={entry.id} announcement={entry} />
+                      <AnnouncementCard key={entry.id} announcement={entry} onAction={handleAction} />
                     ))}
                   </ul>
                 )}
@@ -167,34 +194,68 @@ export default function NotificationBell({ variant = 'floating' }: Props) {
   );
 }
 
-function AnnouncementCard({ announcement }: { announcement: Announcement }) {
+function AnnouncementCard({
+  announcement,
+  onAction,
+}: {
+  announcement: Announcement;
+  onAction: (entry: Announcement) => void;
+}) {
   const time = formatAnnouncementTime(announcement.createdAtMs);
   const style = KIND_STYLES[announcement.kind] ?? KIND_STYLES.info;
+  const actionLabel = announcementActionLabel(announcement);
+  const isOta = announcement.kind === 'ota';
+  const Icon = isOta ? RefreshCw : Megaphone;
 
-  return (
-    <li className="rounded-xl border border-white/10 bg-[#1E2E16]/60 p-3">
-      <div className="flex items-start gap-2.5">
-        <span className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${style}`}>
-          <Megaphone size={14} />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-2">
-            <p className="text-[12px] font-semibold leading-snug text-slate-100">
-              {announcement.title}
-            </p>
-            {time && (
-              <span className="shrink-0 text-[9px] font-medium uppercase tracking-wide text-slate-500">
-                {time}
-              </span>
-            )}
-          </div>
-          {announcement.body && (
-            <p className="mt-1 whitespace-pre-line text-[11px] leading-relaxed text-slate-300">
-              {announcement.body}
-            </p>
+  const cardClass = `w-full rounded-xl border p-3 text-left ${
+    isOta ? 'border-[#B9F51E]/35 bg-[#1E2E16]/80' : 'border-white/10 bg-[#1E2E16]/60'
+  }`;
+
+  const content = (
+    <div className="flex items-start gap-2.5">
+      <span className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${style}`}>
+        <Icon size={14} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-start justify-between gap-2">
+          <p className="text-[12px] font-semibold leading-snug text-slate-100">
+            {announcement.title}
+          </p>
+          {time && (
+            <span className="shrink-0 text-[9px] font-medium uppercase tracking-wide text-slate-500">
+              {time}
+            </span>
           )}
         </div>
+        {announcement.body && (
+          <p className="mt-1 whitespace-pre-line text-[11px] leading-relaxed text-slate-300">
+            {announcement.body}
+          </p>
+        )}
+        {actionLabel && (
+          <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-[#B9F51E] px-2.5 py-1 text-[10px] font-bold text-[#0D1112]">
+            {actionLabel}
+            <ArrowRight size={11} />
+          </span>
+        )}
       </div>
+    </div>
+  );
+
+  if (!actionLabel) {
+    return <li className={cardClass}>{content}</li>;
+  }
+
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => onAction(announcement)}
+        aria-label={`${announcement.title} — ${actionLabel}`}
+        className={`${cardClass} transition active:scale-[0.99] active:bg-[#243A1C]`}
+      >
+        {content}
+      </button>
     </li>
   );
 }

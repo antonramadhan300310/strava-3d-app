@@ -11,10 +11,12 @@ import {
 } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import {
+  applyAnnouncementChange,
   countUnseen,
   fetchAnnouncements,
   newestAnnouncementAt,
   readLastSeenAnnouncementAt,
+  subscribeToAnnouncementChanges,
   writeLastSeenAnnouncementAt,
   type Announcement,
 } from '@/lib/announcements';
@@ -79,6 +81,15 @@ export function AnnouncementsProvider({ children }: { children: ReactNode }) {
     }
     void refresh();
   }, [status, refresh]);
+
+  // Realtime keeps the badge live while the app stays open. The subscription is
+  // torn down on logout/unmount; `refresh()` on sheet open covers a dropped socket.
+  useEffect(() => {
+    if (status !== 'authenticated') return;
+    return subscribeToAnnouncementChanges((change) => {
+      setAnnouncements((current) => applyAnnouncementChange(current, change));
+    });
+  }, [status]);
 
   const unreadCount = useMemo(
     () => countUnseen(announcements, lastSeenAt),

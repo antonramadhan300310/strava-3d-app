@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Download, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, Download, Info, Loader2, RefreshCw, X } from 'lucide-react';
 import {
   applyOtaBundle,
   checkOtaUpdate,
@@ -14,6 +14,7 @@ import {
   type OtaRelease,
 } from '@/lib/otaUpdater';
 import { openExternalUrl } from '@/lib/nativeTrackingService';
+import { onOtaCheck } from '@/lib/appEvents';
 
 /**
  * Runs the silent OTA check once per launch: a mandatory native update gate
@@ -27,6 +28,8 @@ export default function OtaUpdateManager() {
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [failureDismissed, setFailureDismissed] = useState(false);
+  const [manualStage, setManualStage] = useState<'checking' | 'downloading' | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isNativeApp()) return;
@@ -82,10 +85,78 @@ export default function OtaUpdateManager() {
     if (!applied.ok) setApplying(false);
   }, [readyBundle]);
 
-  if (!isNativeApp()) return null;
+  /**
+   * Manual pass triggered by an `ota` announcement CTA. The result reuses the
+   * launch banners, so the user sees the same "Muat Ulang" / failure UI.
+   */
+  const runManualCheck = useCallback(async () => {
+    setNotice(null);
+    setFailure(null);
+    setFailureDismissed(false);
+    setBannerDismissed(false);
+    setManualStage('checking');
+
+    try {
+      const outcome = await checkOtaUpdate({ onStage: (stage) => setManualStage(stage) });
+
+      if (outcome.status === 'not-native') {
+        setNotice('Pembaruan OTA hanya tersedia di aplikasi Android ALLMOVA.');
+      } else if (outcome.status === 'native-required') {
+        setRequiredRelease(outcome.release);
+      } else if (outcome.status === 'ready') {
+        setReadyBundle(outcome.bundle);
+      } else if (outcome.status === 'up-to-date') {
+        setNotice(`Sudah versi terbaru (v${outcome.version}).`);
+      } else if (outcome.status === 'error') {
+        const detail = `${outcome.reason}${outcome.detail ? ` · ${outcome.detail}` : ''}`;
+        console.warn('[OTA] pemeriksaan pembaruan gagal', detail);
+        setFailure(detail);
+      }
+    } catch (cause) {
+      setFailure(cause instanceof Error ? cause.message : 'tanpa keterangan');
+    } finally {
+      setManualStage(null);
+    }
+  }, []);
+
+  useEffect(() => onOtaCheck(() => void runManualCheck()), [runManualCheck]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   return (
     <>
+      {manualStage && (
+        <div className="pointer-events-none fixed inset-x-3 top-[calc(env(safe-area-inset-top)+0.75rem)] z-[90] flex justify-center">
+          <div className="pointer-events-auto flex w-full max-w-md items-center gap-2 rounded-xl border border-[#B9F51E]/30 bg-[#151B1D]/95 px-3 py-2 shadow-xl backdrop-blur">
+            <Loader2 size={14} className="shrink-0 animate-spin text-[#B9F51E]" />
+            <p className="flex-1 text-[11px] font-medium text-slate-100">
+              {manualStage === 'downloading' ? 'Mengunduh pembaruan…' : 'Memeriksa pembaruan…'}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {notice && !manualStage && (
+        <div className="pointer-events-none fixed inset-x-3 top-[calc(env(safe-area-inset-top)+0.75rem)] z-[90] flex justify-center">
+          <div className="pointer-events-auto flex w-full max-w-md items-center gap-2 rounded-xl border border-[#B9F51E]/30 bg-[#151B1D]/95 px-3 py-2 shadow-xl backdrop-blur">
+            <Info size={14} className="shrink-0 text-[#B9F51E]" />
+            <p className="flex-1 text-[11px] font-medium text-slate-100">{notice}</p>
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              aria-label="Tutup pemberitahuan pembaruan"
+              className="rounded-full p-1 text-slate-400 active:bg-white/10"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      )}
+
       {readyBundle && !bannerDismissed && (
         <div className="pointer-events-none fixed inset-x-3 top-[calc(env(safe-area-inset-top)+0.75rem)] z-[90] flex justify-center">
           <div className="pointer-events-auto flex w-full max-w-md items-center gap-2 rounded-xl border border-[#B9F51E]/30 bg-[#151B1D]/95 px-3 py-2 shadow-xl backdrop-blur">
