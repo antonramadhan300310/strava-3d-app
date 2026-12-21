@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ClipboardPaste, Loader2, MapPin, Search, X } from 'lucide-react';
+import { ClipboardPaste, Loader2, MapPin, RotateCw, Search, X } from 'lucide-react';
 import { resolveShortMapLink, searchPlaces, type PlaceSuggestion } from '@/lib/geocoding';
 import {
+  extractGoogleMapsUrl,
   formatDistanceMeters,
   haversineMeters,
   isShortMapsLink,
@@ -16,11 +17,18 @@ import type { LngLat } from '@/lib/polyline';
 const MIN_QUERY_LENGTH = 3;
 const DEBOUNCE_MS = 300;
 const PLACEHOLDER = 'Cari tempat, alamat, koordinat, atau link Google Maps...';
-const SHORT_LINK_FAILED_MESSAGE =
-  'Gagal membaca link pendek—pastikan terhubung internet, atau buka di Google Maps lalu salin titik koordinatnya';
+const SHORT_LINK_HINT = 'buka di Google Maps lalu salin koordinatnya';
+
+function shortLinkErrorMessage(message: string): string {
+  const trimmed = message.trim();
+  if (!trimmed) return `Gagal membaca link pendek—${SHORT_LINK_HINT}`;
+  if (/buka di Google Maps lalu salin/i.test(trimmed)) return trimmed;
+  return `${trimmed}—${SHORT_LINK_HINT}`;
+}
 
 type InstantPick = Extract<ResolvedPlaceInput, { kind: 'coordinates' }>;
 type InputNotice = Extract<ResolvedPlaceInput, { kind: 'notice' }>;
+type ShortLinkError = { message: string; retryable: boolean };
 type Anchor = { top: number; left: number; width: number; maxHeight: number };
 
 type Props = {
@@ -37,7 +45,8 @@ export default function RouteSearchBar({ onSelect, getBiasCenter }: Props) {
   const [anchor, setAnchor] = useState<Anchor | null>(null);
   const [canPaste, setCanPaste] = useState(false);
   const [shortLinkPlace, setShortLinkPlace] = useState<InstantPick | null>(null);
-  const [shortLinkFailed, setShortLinkFailed] = useState(false);
+  const [shortLinkError, setShortLinkError] = useState<ShortLinkError | null>(null);
+  const [shortLinkRetry, setShortLinkRetry] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -45,10 +54,10 @@ export default function RouteSearchBar({ onSelect, getBiasCenter }: Props) {
 
   const resolved = useMemo(() => resolvePlaceInput(query), [query]);
   const shortLinkUrl = useMemo(() => {
-    const trimmed = query.trim();
-    return isShortMapsLink(trimmed) ? trimmed : null;
+    const url = extractGoogleMapsUrl(query);
+    return url && isShortMapsLink(url) ? url : null;
   }, [query]);
-  const shortLinkPending = Boolean(shortLinkUrl) && !shortLinkPlace && !shortLinkFailed;
+  const shortLinkPending = Boolean(shortLinkUrl) && !shortLinkPlace && !shortLinkError;
   const instant: InstantPick | null =
     resolved.kind === 'coordinates' ? resolved : shortLinkPlace;
   const notice: InputNotice | null =
@@ -57,14 +66,16 @@ export default function RouteSearchBar({ onSelect, getBiasCenter }: Props) {
 
   useEffect(() => {
     setShortLinkPlace(null);
-    setShortLinkFailed(false);
+    setShortLinkError(null);
     if (!shortLinkUrl) return;
 
     const controller = new AbortController();
     void resolveShortMapLink(shortLinkUrl, controller.signal).then((result) => {
       if (controller.signal.aborted) return;
       if (!result.ok) {
-        if (result.reason === 'unavailable') setShortLinkFailed(true);
+        if (result.reason === 'unavailable') {
+          setShortLinkError({ message: result.message, retryable: result.retryable });
+        }
         return;
       }
       setShortLinkPlace({ kind: 'coordinates', ...result.place });
@@ -72,7 +83,7 @@ export default function RouteSearchBar({ onSelect, getBiasCenter }: Props) {
     });
 
     return () => controller.abort();
-  }, [shortLinkUrl]);
+  }, [shortLinkUrl, shortLinkRetry]);
 
   const distanceLabelFor = useCallback(
     (lat: number, lng: number): string | null => {
@@ -144,7 +155,7 @@ export default function RouteSearchBar({ onSelect, getBiasCenter }: Props) {
       (instant ||
         notice ||
         shortLinkPending ||
-        shortLinkFailed ||
+        shortLinkError ||
         loading ||
         results.length > 0 ||
         error),
@@ -212,7 +223,14 @@ export default function RouteSearchBar({ onSelect, getBiasCenter }: Props) {
     setOpen(false);
     setLoading(false);
     setShortLinkPlace(null);
-    setShortLinkFailed(false);
+    setShortLinkError(null);
+  }, []);
+
+  const retryShortLink = useCallback(() => {
+    setShortLinkError(null);
+    setShortLinkPlace(null);
+    setOpen(true);
+    setShortLinkRetry((value) => value + 1);
   }, []);
 
   const choose = useCallback(
@@ -292,11 +310,18 @@ export default function RouteSearchBar({ onSelect, getBiasCenter }: Props) {
                     <span className="shrink-0 rounded-full bg-[#B9F51E] px-1.5 py-0.5 text-[10px] font-bold text-[#0D1112]">
                       Koordinat / Link Maps
                     </span>
+                    {instant.approximate && (
+                      <span className="shrink-0 rounded-full bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-zinc-950">
+                        Perkiraan lokasi
+                      </span>
+                    )}
                   </span>
                   <span className="mt-0.5 block truncate text-[11px] text-slate-300">
-                    {instant.source === 'google-maps'
-                      ? 'Titik dari link Google Maps'
-                      : 'Koordinat tempel'}
+                    {instant.approximate
+                      ? 'Perkiraan dari nama tempat di link Google Maps'
+                      : instant.source === 'google-maps'
+                        ? 'Titik dari link Google Maps'
+                        : 'Koordinat tempel'}
                   </span>
                 </span>
                 {instantDistanceLabel && (
@@ -314,10 +339,25 @@ export default function RouteSearchBar({ onSelect, getBiasCenter }: Props) {
               </p>
             )}
 
-            {shortLinkFailed && (
-              <p className="border-b border-white/10 px-3 py-2.5 text-xs leading-relaxed text-amber-200">
-                {SHORT_LINK_FAILED_MESSAGE}
-              </p>
+            {shortLinkError && (
+              <div className="border-b border-white/10 px-3 py-2.5">
+                <p className="text-xs leading-relaxed text-amber-200">
+                  {shortLinkErrorMessage(shortLinkError.message)}
+                </p>
+                <button
+                  type="button"
+                  onClick={retryShortLink}
+                  title={
+                    shortLinkError.retryable
+                      ? 'Kesalahan sementara—aman untuk dicoba lagi'
+                      : 'Ulangi pembacaan link'
+                  }
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-[#B9F51E]/60 px-2.5 py-1 text-[11px] font-semibold text-[#B9F51E] active:bg-[#B9F51E]/15"
+                >
+                  <RotateCw size={12} aria-hidden="true" />
+                  Coba lagi
+                </button>
+              </div>
             )}
 
             {notice && (

@@ -1,3 +1,4 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { LngLat } from './polyline';
 import {
   formatDistanceMeters,
@@ -31,7 +32,12 @@ export const SHORT_MAP_LINK_FALLBACK_LABEL = 'Lokasi Google Maps';
 const RESULT_LIMIT = 5;
 const FETCH_LIMIT = 8;
 const REQUEST_TIMEOUT_MS = 6000;
+/** The resolver follows redirects and may geocode a place name, so it gets its own budget. */
+const RESOLVER_TIMEOUT_MS = 12000;
 const OFFLINE_MESSAGE = 'Pencarian alamat butuh koneksi internet';
+const RESOLVER_TIMEOUT_MESSAGE = 'Server pembaca link terlalu lama merespons';
+const RESOLVER_NETWORK_MESSAGE =
+  'Tidak dapat menghubungi server pembaca link—periksa koneksi internet';
 // Photon's bbox order is minLon, minLat, maxLon, maxLat.
 const INDONESIA_BBOX = '95.0,-11.0,141.0,6.0';
 const MIN_QUERY_LENGTH = 3;
@@ -328,9 +334,33 @@ export async function searchPlaces(
 
 export type ShortMapLinkFailure = 'aborted' | 'unavailable';
 
-export type ShortMapLinkResult =
-  | { ok: true; place: CoordinateMatch }
-  | { ok: false; reason: ShortMapLinkFailure };
+export type ShortMapLinkSuccess = {
+  ok: true;
+  place: CoordinateMatch;
+  /** The point came from geocoding the place name, not a coordinate in the link. */
+  approximate: boolean;
+  cached: boolean;
+};
+
+export type ShortMapLinkError = {
+  ok: false;
+  reason: ShortMapLinkFailure;
+  /** Honest server or network message, ready to show in the UI. */
+  message: string;
+  retryable: boolean;
+  status?: number;
+};
+
+export type ShortMapLinkResult = ShortMapLinkSuccess | ShortMapLinkError;
+
+type ResolverAttempt =
+  | { kind: 'response'; status: number; ok: boolean; data: unknown }
+  | { kind: 'timeout' }
+  | { kind: 'network' };
+
+function abortError(): Error {
+  return Object.assign(new Error('aborted'), { name: 'AbortError' });
+}
 
 function readFiniteNumber(value: unknown): number | null {
   const numeric =
@@ -355,6 +385,11 @@ function readLabel(source: Record<string, unknown>): string | null {
   return null;
 }
 
+function readBoolean(source: Record<string, unknown>, key: string): boolean | null {
+  const value = source[key];
+  return typeof value === 'boolean' ? value : null;
+}
+
 function collectCandidateObjects(
   value: unknown,
   depth: number,
@@ -375,7 +410,7 @@ function collectCandidateObjects(
  */
 export function parseShortMapLinkResponse(
   data: unknown,
-): { lat: number; lng: number; label: string } | null {
+): { lat: number; lng: number; label: string; approximate: boolean } | null {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
   const root = data as Record<string, unknown>;
 
@@ -390,49 +425,250 @@ export function parseShortMapLinkResponse(
       readLabel(candidate) ??
       candidates.map(readLabel).find((value): value is string => Boolean(value)) ??
       SHORT_MAP_LINK_FALLBACK_LABEL;
-    return { ...pair, label };
+    const approximate = candidates.some((entry) => readBoolean(entry, 'approximate') === true);
+    return { ...pair, label, approximate };
   }
 
   return null;
+}
+
+function readFailure(
+  data: unknown,
+): { message: string | null; retryable: boolean | null } {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { message: null, retryable: null };
+  }
+  const source = data as Record<string, unknown>;
+  const error = typeof source.error === 'string' ? source.error.trim() : '';
+  const code = typeof source.code === 'string' ? source.code.trim() : '';
+  const message = error || (code ? `Kode: ${code}` : '');
+  return { message: message || null, retryable: readBoolean(source, 'retryable') };
+}
+
+function readCached(data: unknown): boolean {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  return readBoolean(data as Record<string, unknown>, 'cached') === true;
+}
+
+function statusMessage(status: number): string {
+  if (status === 422) return 'Link Google Maps tidak dapat dibaca oleh server (422)';
+  if (status === 404) return 'Link Google Maps tidak ditemukan (404)';
+  if (status >= 500) return `Server pembaca link sedang bermasalah (${status})`;
+  return `Gagal membaca link Google Maps (HTTP ${status})`;
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 422 || status >= 500;
+}
+
+function failure(
+  reason: ShortMapLinkFailure,
+  message: string,
+  retryable: boolean,
+  status?: number,
+): ShortMapLinkError {
+  return status === undefined
+    ? { ok: false, reason, message, retryable }
+    : { ok: false, reason, message, retryable, status };
+}
+
+function normalizeNativeData(data: unknown): unknown {
+  if (typeof data !== 'string') return data ?? null;
+  const trimmed = data.trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return data;
+  }
+}
+
+async function readWebBody(response: Response): Promise<unknown> {
+  if (typeof response.text === 'function') {
+    let text = '';
+    try {
+      text = await response.text();
+    } catch {
+      return null;
+    }
+    if (!text.trim()) return null;
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  }
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+async function requestResolverWeb(
+  url: string,
+  signal: AbortSignal | undefined,
+): Promise<ResolverAttempt> {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const forwardAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', forwardAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, RESOLVER_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(url, {
+      signal: controller.signal,
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+    });
+    const data = await readWebBody(response);
+    return { kind: 'response', status: response.status, ok: response.ok, data };
+  } catch (cause) {
+    if (signal?.aborted) throw abortError();
+    if (timedOut) return { kind: 'timeout' };
+    throw cause;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', forwardAbort);
+  }
+}
+
+/** `CapacitorHttp` ignores an AbortSignal, so the caller's abort races the request. */
+function abortable<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+async function requestResolverNative(
+  url: string,
+  signal: AbortSignal | undefined,
+): Promise<ResolverAttempt> {
+  try {
+    const response = await abortable(
+      CapacitorHttp.get({
+        url,
+        responseType: 'json',
+        headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+        connectTimeout: RESOLVER_TIMEOUT_MS,
+        readTimeout: RESOLVER_TIMEOUT_MS,
+      }),
+      signal,
+    );
+    return {
+      kind: 'response',
+      status: response.status,
+      ok: response.status >= 200 && response.status < 300,
+      data: normalizeNativeData(response.data),
+    };
+  } catch (cause) {
+    if (isAbortError(cause)) throw cause;
+    return { kind: 'network' };
+  }
+}
+
+function requestResolverOnce(
+  url: string,
+  signal: AbortSignal | undefined,
+): Promise<ResolverAttempt> {
+  return Capacitor.isNativePlatform()
+    ? requestResolverNative(url, signal)
+    : requestResolverWeb(url, signal);
+}
+
+async function attemptResolver(
+  url: string,
+  signal: AbortSignal | undefined,
+): Promise<ResolverAttempt | { kind: 'aborted' }> {
+  try {
+    return await requestResolverOnce(url, signal);
+  } catch (cause) {
+    if (isAbortError(cause) && signal?.aborted) return { kind: 'aborted' };
+    return { kind: 'network' };
+  }
+}
+
+function evaluateAttempt(attempt: ResolverAttempt): ShortMapLinkResult {
+  if (attempt.kind === 'timeout') {
+    return failure('unavailable', RESOLVER_TIMEOUT_MESSAGE, true);
+  }
+  if (attempt.kind === 'network') {
+    return failure('unavailable', RESOLVER_NETWORK_MESSAGE, true);
+  }
+
+  const parsed = parseShortMapLinkResponse(attempt.data);
+  if (parsed) {
+    return {
+      ok: true,
+      approximate: parsed.approximate,
+      cached: readCached(attempt.data),
+      place: {
+        lat: parsed.lat,
+        lng: parsed.lng,
+        coords: [parsed.lng, parsed.lat],
+        label: parsed.label,
+        source: 'google-maps',
+        approximate: parsed.approximate,
+      },
+    };
+  }
+
+  const server = readFailure(attempt.data);
+  const retryable = server.retryable ?? isRetryableStatus(attempt.status);
+  return failure(
+    'unavailable',
+    server.message ?? statusMessage(attempt.status),
+    retryable,
+    attempt.status,
+  );
 }
 
 /**
  * Resolves a Google Maps short link through the server endpoint, which follows
  * the redirect and extracts the coordinates (a WebView cannot do that itself).
  *
- * Never throws: offline, a timeout, a non-2xx answer or an unparseable body all
- * resolve to `{ ok: false, reason: 'unavailable' }`, and a caller abort is
- * reported as `reason: 'aborted'` so the UI can stay quiet.
+ * A transient failure (422, 5xx, timeout, or `retryable: true` from the server)
+ * is retried once with a cache-buster. Never throws: offline, a timeout, a
+ * non-2xx answer or an unparseable body resolve to `ok: false` with an honest
+ * message, and a caller abort is reported as `reason: 'aborted'`.
  */
 export async function resolveShortMapLink(
   rawUrl: string,
   signal?: AbortSignal,
 ): Promise<ShortMapLinkResult> {
   const target = rawUrl.trim();
-  if (!target) return { ok: false, reason: 'unavailable' };
+  if (!target) return failure('unavailable', 'Link Google Maps kosong', false);
 
-  let data: unknown;
-  try {
-    data = await requestJson<unknown>(
-      `${SHORT_MAP_LINK_ENDPOINT}?url=${encodeURIComponent(target)}`,
-      signal,
-    );
-  } catch (cause) {
-    if (isAbortError(cause) && signal?.aborted) return { ok: false, reason: 'aborted' };
-    return { ok: false, reason: 'unavailable' };
-  }
+  const baseUrl = `${SHORT_MAP_LINK_ENDPOINT}?url=${encodeURIComponent(target)}`;
 
-  const parsed = parseShortMapLinkResponse(data);
-  if (!parsed) return { ok: false, reason: 'unavailable' };
+  const first = await attemptResolver(baseUrl, signal);
+  if (first.kind === 'aborted') return failure('aborted', '', false);
 
-  return {
-    ok: true,
-    place: {
-      lat: parsed.lat,
-      lng: parsed.lng,
-      coords: [parsed.lng, parsed.lat],
-      label: parsed.label,
-      source: 'google-maps',
-    },
-  };
+  const firstResult = evaluateAttempt(first);
+  if (firstResult.ok || !firstResult.retryable) return firstResult;
+
+  const retry = await attemptResolver(`${baseUrl}&_=${Date.now()}`, signal);
+  if (retry.kind === 'aborted') return failure('aborted', '', false);
+
+  return evaluateAttempt(retry);
 }
