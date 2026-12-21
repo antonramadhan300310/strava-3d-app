@@ -5,6 +5,8 @@ import maplibregl from 'maplibre-gl';
 import { POSTER_ROUTE_BAND, SHARE_SIZES } from '@/lib/shareCard';
 import { applySky } from '@/lib/mapSky';
 import { createActivityMarkerElement } from '@/lib/activityMarker';
+import { createWaypointPinElement } from '@/lib/waypointMarker';
+import { shouldShowWaypointLabels, type HikeWaypoint } from '@/lib/hikeWaypoints';
 import type { ActivityType } from '@/lib/valhalla';
 import type { MapProvider } from '@/lib/mapProvider';
 import {
@@ -113,7 +115,12 @@ type Props = {
   progressDurationMs?: number;
   /** CSS-pixel insets the pop-up must stay out of. */
   milestoneSafeArea?: MilestoneSafeArea;
+  /** Hike "Tandai Pos" pins drawn along the route. */
+  waypoints?: HikeWaypoint[];
 };
+
+/** Stable identity so a missing prop never rebuilds the pins on every render. */
+const NO_WAYPOINTS: HikeWaypoint[] = [];
 
 const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
   {
@@ -123,6 +130,7 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
     milestones = [],
     progressDurationMs,
     milestoneSafeArea = DEFAULT_MILESTONE_SAFE_AREA,
+    waypoints = NO_WAYPOINTS,
   },
   ref,
 ) {
@@ -135,6 +143,7 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
   const appliedStyleRef = useRef(`${provider}:outdoor`);
   const markerRef = useRef<maplibregl.Marker | null>(null);
   const endpointMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const waypointMarkersRef = useRef<maplibregl.Marker[]>([]);
   const bearingRef = useRef<number | null>(null);
   /** Spring-followed camera centre, so the view trails the marker instead of locking to it. */
   const cameraCenterRef = useRef<[number, number] | null>(null);
@@ -327,10 +336,39 @@ const FlyoverMap = forwardRef<FlyoverMapHandle, Props>(function FlyoverMap(
       markerRef.current = null;
       for (const marker of endpointMarkersRef.current) marker.remove();
       endpointMarkersRef.current = [];
+      for (const marker of waypointMarkersRef.current) marker.remove();
+      waypointMarkersRef.current = [];
       map.remove();
       mapRef.current = null;
     };
   }, []);
+
+  // Hike waypoints stay as HTML markers, so they follow every camera move and
+  // never reach the WebGL buffer (the MP4 export paints its own HUD only).
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    for (const marker of waypointMarkersRef.current) marker.remove();
+    const showLabel = shouldShowWaypointLabels(waypoints.length);
+    waypointMarkersRef.current = waypoints.map((waypoint) =>
+      new maplibregl.Marker({
+        element: createWaypointPinElement(waypoint, { showLabel }),
+        anchor: 'bottom',
+        rotationAlignment: 'viewport',
+        pitchAlignment: 'viewport',
+      })
+        .setLngLat([waypoint.lng, waypoint.lat])
+        .addTo(map),
+    );
+
+    return () => {
+      // The map effect's cleanup may already have destroyed the map.
+      if (!mapRef.current) return;
+      for (const marker of waypointMarkersRef.current) marker.remove();
+      waypointMarkersRef.current = [];
+    };
+  }, [waypoints]);
 
   // A different activity swaps the geometry under the already-built layers.
   useEffect(() => {

@@ -6,7 +6,9 @@ import {
   CheckCircle2,
   Download,
   Footprints,
+  ListChecks,
   Loader2,
+  MapPin,
   Mountain,
   Navigation,
   Pause,
@@ -28,6 +30,9 @@ import { isRouteVoiceMuted, setRouteVoiceMuted } from '@/lib/routeVoice';
 import { RPE_SCALE, rpeLabel } from '@/lib/powerAndEffort';
 import type { ActivityType } from '@/lib/valhalla';
 import SavedRouteSheet from '@/components/SavedRouteSheet';
+import { HikeWaypointCaptureSheet, HikeWaypointQuickList } from '@/components/HikeWaypointSheet';
+import WaypointList from '@/components/WaypointList';
+import type { WaypointDraft } from '@/lib/hikeWaypoints';
 
 const PROFILE_ICONS: Record<ActivityType, React.ReactNode> = {
   cycling: <Bike size={18} />,
@@ -87,6 +92,11 @@ export default function RecordOverlay({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [voiceMuted, setVoiceMuted] = useState(false);
+  const [waypointDraft, setWaypointDraft] = useState<WaypointDraft | null>(null);
+  /** Remounts the capture sheet so its name/category start fresh on every tap. */
+  const [waypointDraftKey, setWaypointDraftKey] = useState(0);
+  const [waypointListOpen, setWaypointListOpen] = useState(false);
+  const [waypointNotice, setWaypointNotice] = useState<string | null>(null);
 
   const idle = recorder.phase === 'idle';
   // The HUD stays up while elevations are fetched so the numbers do not blink out.
@@ -105,6 +115,27 @@ export default function RecordOverlay({
     guiding,
     !voiceMuted,
   );
+
+  // A transient confirmation, e.g. after a pin is saved or the GPS has no fix.
+  useEffect(() => {
+    if (!waypointNotice) return;
+    const timer = window.setTimeout(() => setWaypointNotice(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [waypointNotice]);
+
+  const canMarkWaypoint =
+    recorder.activityType === 'hike' &&
+    (recorder.phase === 'recording' || recorder.phase === 'auto-paused');
+
+  const openWaypointCapture = () => {
+    const draft = recorder.captureWaypointDraft();
+    if (!draft) {
+      setWaypointNotice('Menunggu sinyal GPS… coba lagi sebentar.');
+      return;
+    }
+    setWaypointDraft(draft);
+    setWaypointDraftKey((value) => value + 1);
+  };
 
   const toggleVoice = () => {
     setVoiceMuted((current) => {
@@ -314,6 +345,39 @@ export default function RecordOverlay({
           </div>
         )}
 
+        {waypointNotice && (
+          <p
+            className="mx-auto max-w-md rounded-xl border border-[#B9F51E]/40 bg-[#151B1D]/95 px-3 py-2 text-center text-xs font-semibold text-[#B9F51E] shadow-lg"
+            role="status"
+          >
+            {waypointNotice}
+          </p>
+        )}
+
+        {canMarkWaypoint && (
+          <div className="mx-auto flex w-full max-w-md items-center gap-2">
+            <button
+              type="button"
+              onClick={openWaypointCapture}
+              className="flex flex-1 items-center justify-center gap-2 rounded-2xl border border-[#B9F51E]/50 bg-[#B9F51E]/15 py-3 text-sm font-bold text-[#B9F51E] shadow-lg backdrop-blur transition active:scale-[0.98]"
+            >
+              <MapPin size={18} />
+              + Tandai Pos
+            </button>
+            {recorder.waypoints.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setWaypointListOpen(true)}
+                aria-label={`Lihat ${recorder.waypoints.length} pos yang ditandai`}
+                className="flex shrink-0 items-center gap-1.5 rounded-2xl border border-white/15 bg-[#151B1D]/90 px-3 py-3 text-sm font-bold text-slate-100 shadow-lg backdrop-blur transition active:scale-95"
+              >
+                <ListChecks size={16} className="text-[#B9F51E]" />
+                {recorder.waypoints.length} Pos
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="mx-auto flex w-full max-w-md items-center gap-2">
           {idle && (
             <button
@@ -489,6 +553,22 @@ export default function RecordOverlay({
               </div>
             </div>
 
+            {recorder.waypoints.length > 0 && (
+              <div className="mb-3">
+                <div className="mb-1 flex items-center justify-between">
+                  <span className="text-xs text-slate-400">
+                    Pos yang ditandai ({recorder.waypoints.length})
+                  </span>
+                  <span className="text-[9px] text-slate-500">Ubah nama atau hapus</span>
+                </div>
+                <WaypointList
+                  waypoints={recorder.waypoints}
+                  onRename={recorder.renameWaypoint}
+                  onDelete={recorder.deleteWaypoint}
+                />
+              </div>
+            )}
+
             {saveError && <p className="mb-2 text-xs text-rose-400">{saveError}</p>}
 
             <button
@@ -502,6 +582,29 @@ export default function RecordOverlay({
             </button>
           </div>
         </div>
+      )}
+
+      {waypointDraft && (
+        <HikeWaypointCaptureSheet
+          key={waypointDraftKey}
+          draft={waypointDraft}
+          waypoints={recorder.waypoints}
+          onClose={() => setWaypointDraft(null)}
+          onSave={({ name, category }) => {
+            const waypoint = recorder.addWaypoint({ ...waypointDraft, name, category });
+            setWaypointDraft(null);
+            setWaypointNotice(`${waypoint.name} ditandai.`);
+          }}
+        />
+      )}
+
+      {waypointListOpen && (
+        <HikeWaypointQuickList
+          waypoints={recorder.waypoints}
+          onRename={recorder.renameWaypoint}
+          onDelete={recorder.deleteWaypoint}
+          onClose={() => setWaypointListOpen(false)}
+        />
       )}
 
       <SavedRouteSheet

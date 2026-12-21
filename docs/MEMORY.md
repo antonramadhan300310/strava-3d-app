@@ -113,6 +113,21 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     `MessagingService`/receiver lokal tetap `exported="false"` dan tidak diduplikasi di manifest
     aplikasi). Tes: `npm run test:manifest` + `npm run test:notifications`. **Wajib build APK baru.**
 
+14. **Tandai Pos / Waypoint Mode Hike + tampilan 3D Flyover** — `src/lib/hikeWaypoints.ts` menjadi
+    satu sumber model pos (`HikeWaypoint`, kategori `pos|water|camp|summit|basecamp`, ikon stroke
+    24×24, penomoran otomatis `Pos 1`, `Pos 2`, parser toleran, formatter `1.850 mdpl` / `HH:MM:SS`,
+    dan matematika overlay flyover). `useActivityRecorder` membuka `captureWaypointDraft()` yang
+    **mengunci** fix terakhir + elevasi + jarak + durasi saat tombol diketuk, lalu
+    `addWaypoint`/`renameWaypoint`/`deleteWaypoint`; daftar ikut tersimpan di draft sesi
+    (`SavedSession.waypoints`), antrean offline, dan kolom `activities.waypoints`
+    (migrasi `20261221000000_activity_waypoints.sql`, fallback ke properties GeoJSON bila kolom
+    belum ada). UI: tombol **+ Tandai Pos** + chip jumlah pos (Live Record), bottom sheet kategori &
+    nama dengan saran otomatis, daftar rename/hapus di dialog Simpan dan Detail Aktivitas.
+    `FlyoverMap` menggambar pin kategori (label disembunyikan bila > 12 pin) dan `ActivityDetail`
+    menampilkan kartu highlight 2,8 detik sekali per putaran (`waypointOverlayAtProgress`).
+    Tes: `node scripts/hike-waypoints.test.mjs`. OTA-safe: tanpa perubahan `android/`, dependency,
+    atau `package.json`.
+
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting
 
 | Gejala dulu | Akar masalah | Solusi / pelajaran |

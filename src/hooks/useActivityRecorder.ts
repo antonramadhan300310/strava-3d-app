@@ -41,6 +41,16 @@ import { enqueueOfflineActivity } from '@/lib/offlineActivityQueue';
 import { fetchActivityWeather } from '@/lib/weatherService';
 import { timestampOf, type LngLat, type LngLatEle } from '@/lib/polyline';
 import {
+  addHikeWaypoint,
+  createHikeWaypoint,
+  parseHikeWaypoints,
+  removeHikeWaypoint,
+  renameHikeWaypoint,
+  type HikeWaypoint,
+  type HikeWaypointCategory,
+  type WaypointDraft,
+} from '@/lib/hikeWaypoints';
+import {
   clearNativeGpsBuffer,
   hasNativeRecordingEngine,
   readNativeGpsBuffer,
@@ -114,9 +124,14 @@ export function useActivityRecorder() {
   const [notice, setNotice] = useState<string | null>(null);
   const [nativeTrackingActive, setNativeTrackingActive] = useState(false);
   const [autoPauseEnabled, setAutoPauseEnabledState] = useState(true);
+  const [waypoints, setWaypoints] = useState<HikeWaypoint[]>([]);
 
   const watchRef = useRef<LocationWatch | null>(null);
   const pointsRef = useRef<AcceptedPoint[]>([]);
+  /** Mirrors `waypoints` for the callbacks and for the draft that gets saved. */
+  const waypointsRef = useRef<HikeWaypoint[]>([]);
+  /** Newest fix, so "Tandai Pos" can lock a coordinate before the filter stores one. */
+  const livePositionRef = useRef<LocationSample | null>(null);
   const phaseRef = useRef<SessionPhase>('idle');
   const activityRef = useRef<ActivityType>('cycling');
   const lastFixTimeRef = useRef<number | null>(null);
@@ -161,6 +176,7 @@ export function useActivityRecorder() {
   pointsRef.current = points;
   phaseRef.current = phase;
   activityRef.current = activityType;
+  waypointsRef.current = waypoints;
 
   const currentActiveMs = useCallback(() => clockRef.current.activeMs(Date.now()), []);
 
@@ -189,6 +205,7 @@ export function useActivityRecorder() {
       activeMs: currentActiveMs(),
       startedAt: clockRef.current.startedAt,
       points: pointsRef.current,
+      waypoints: waypointsRef.current,
     });
   }, [currentActiveMs]);
 
@@ -259,6 +276,7 @@ export function useActivityRecorder() {
 
       if (sample.time >= liveFixTimeRef.current) {
         liveFixTimeRef.current = sample.time;
+        livePositionRef.current = sample;
         setLivePosition(sample);
         setGpsAccuracy(sample.accuracy);
       }
@@ -462,6 +480,8 @@ export function useActivityRecorder() {
       setFinishResult(null);
       setNotice(null);
       setGpsError(null);
+      setWaypoints([]);
+      waypointsRef.current = [];
       // A fresh session must not inherit fixes from the previous ride: empty
       // the native buffer and rebuild the filter before the first sample of
       // this session is accepted.
@@ -609,6 +629,9 @@ export function useActivityRecorder() {
     phaseRef.current = 'idle';
     setPoints([]);
     pointsRef.current = [];
+    setWaypoints([]);
+    waypointsRef.current = [];
+    livePositionRef.current = null;
     filterRef.current = createGpsFilter(activityRef.current);
     autoPauseRef.current = createAutoPauseTracker(activityRef.current);
     setFinishResult(null);
@@ -648,6 +671,7 @@ export function useActivityRecorder() {
       coordinates: finishResult.coordinates,
       weather,
       rpe: rpe ?? null,
+      waypoints: waypointsRef.current,
     };
 
     const queueForLater = () => {
@@ -705,6 +729,9 @@ export function useActivityRecorder() {
     activityRef.current = saved.activityType;
     setPoints(saved.points);
     pointsRef.current = saved.points;
+    const restoredWaypoints = parseHikeWaypoints(saved.waypoints);
+    setWaypoints(restoredWaypoints);
+    waypointsRef.current = restoredWaypoints;
     const restoredAt = Date.now();
     clockRef.current = createRecordingClock();
     clockRef.current.restoreFrom({
@@ -798,6 +825,70 @@ export function useActivityRecorder() {
     [getFilter],
   );
 
+  /**
+   * Locks the current GPS fix for a new waypoint. The sheet opens with this
+   * snapshot, so saving a few seconds later still records the spot the athlete
+   * was standing on — and the recording never pauses while they type.
+   */
+  const captureWaypointDraft = useCallback((): WaypointDraft | null => {
+    if (activityRef.current !== 'hike') return null;
+    if (phaseRef.current !== 'recording' && phaseRef.current !== 'auto-paused') return null;
+
+    const recorded = pointsRef.current;
+    const last = recorded[recorded.length - 1] ?? null;
+    const live = livePositionRef.current;
+    const lat = last?.lat ?? live?.lat ?? null;
+    const lng = last?.lng ?? live?.lng ?? null;
+    if (lat === null || lng === null || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return null;
+    }
+
+    const elevation = last?.ele ?? live?.altitude ?? null;
+    return {
+      lat,
+      lng,
+      elevation: elevation !== null && Number.isFinite(elevation) ? elevation : null,
+      distanceFromStart: totalDistanceMeters(
+        recorded.map((point) => [point.lng, point.lat] as LngLat),
+      ),
+      elapsedSeconds: Math.floor(clockRef.current.activeMs(Date.now()) / 1000),
+    };
+  }, []);
+
+  const addWaypoint = useCallback(
+    (input: WaypointDraft & { name: string; category: HikeWaypointCategory }) => {
+      const waypoint = createHikeWaypoint(input);
+      const next = addHikeWaypoint(waypointsRef.current, waypoint);
+      waypointsRef.current = next;
+      setWaypoints(next);
+      persist();
+      return waypoint;
+    },
+    [persist],
+  );
+
+  const renameWaypoint = useCallback(
+    (id: string, name: string) => {
+      const next = renameHikeWaypoint(waypointsRef.current, id, name);
+      if (next === waypointsRef.current) return;
+      waypointsRef.current = next;
+      setWaypoints(next);
+      persist();
+    },
+    [persist],
+  );
+
+  const deleteWaypoint = useCallback(
+    (id: string) => {
+      const next = removeHikeWaypoint(waypointsRef.current, id);
+      if (next.length === waypointsRef.current.length) return;
+      waypointsRef.current = next;
+      setWaypoints(next);
+      persist();
+    },
+    [persist],
+  );
+
   const setAutoPauseEnabled = useCallback(
     (enabled: boolean) => {
       autoPauseEnabledRef.current = enabled;
@@ -836,6 +927,7 @@ export function useActivityRecorder() {
     notice,
     nativeTrackingActive,
     autoPauseEnabled,
+    waypoints,
     autoPauseThresholdKmh: autoPauseSpeedKmh(activityType),
     start,
     pause,
@@ -848,6 +940,10 @@ export function useActivityRecorder() {
     startPreview,
     stopPreview,
     changeActivityType,
+    captureWaypointDraft,
+    addWaypoint,
+    renameWaypoint,
+    deleteWaypoint,
     setAutoPauseEnabled,
     dismissNotice: useCallback(() => setNotice(null), []),
   };

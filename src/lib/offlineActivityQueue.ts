@@ -1,5 +1,6 @@
 import type { ActivityType } from './valhalla';
 import type { ActivityWeather } from './weatherService';
+import { parseHikeWaypoints, type HikeWaypoint } from './hikeWaypoints';
 import type { LngLatEle } from './polyline';
 import { saveRecordedActivity, type RecordedActivity } from './supabase';
 import {
@@ -28,6 +29,8 @@ export type QueuedActivity = {
   coordinates: LngLatEle[];
   weather: ActivityWeather | null;
   rpe: number | null;
+  /** Hike "Tandai Pos" pins; absent on items queued before this feature. */
+  waypoints?: HikeWaypoint[];
   queued_at: number;
 };
 
@@ -89,6 +92,7 @@ export function enqueueOfflineActivity(
     coordinates: activity.coordinates,
     weather: activity.weather ?? null,
     rpe: activity.rpe ?? null,
+    waypoints: parseHikeWaypoints(activity.waypoints),
     queued_at: Date.now(),
   };
 
@@ -128,6 +132,7 @@ export async function flushOfflineActivityQueue(userId: string | null): Promise<
           coordinates: item.coordinates,
           weather: item.weather,
           rpe: item.rpe,
+          waypoints: parseHikeWaypoints(item.waypoints),
         });
         saved += 1;
       } catch {

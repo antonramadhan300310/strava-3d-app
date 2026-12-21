@@ -1,6 +1,7 @@
 import type { LngLatEle } from './polyline';
 import { normalizeActivityType, type ActivityType } from './valhalla';
 import { isActivityWeather, type ActivityWeather } from './weatherService';
+import { parseHikeWaypoints, type HikeWaypoint } from './hikeWaypoints';
 
 /** Row shape returned by the `activities` table (PostgREST snake_case). */
 export type ActivityRow = {
@@ -14,6 +15,8 @@ export type ActivityRow = {
   duration_seconds: number | null;
   geojson: unknown;
   created_at: string | null;
+  /** JSON array of hike waypoints; absent on databases without the column. */
+  waypoints?: unknown;
 };
 
 export type ActivityGeoJson = {
@@ -35,6 +38,8 @@ export type ActivityRecord = {
   /** Only the GeoJSON properties are retained; geometry lives in `coordinates`. */
   geojson?: ActivityGeoJson | null;
   weather?: ActivityWeather | null;
+  /** Hike "Tandai Pos" pins; always an array, empty for legacy rows. */
+  waypoints?: HikeWaypoint[];
 };
 
 function toActivityType(value: string | null): ActivityType {
@@ -177,6 +182,9 @@ export function toActivityRecord(row: ActivityRow): ActivityRecord | null {
 
   const properties = readGeoJsonProperties(row.geojson);
   const weather = properties && isActivityWeather(properties.weather) ? properties.weather : null;
+  // The dedicated column wins; the GeoJSON copy keeps waypoints readable on a
+  // database that predates the migration.
+  const waypoints = parseHikeWaypoints(row.waypoints ?? properties?.waypoints);
 
   return {
     id: row.id,
@@ -191,6 +199,7 @@ export function toActivityRecord(row: ActivityRow): ActivityRecord | null {
     createdAt: row.created_at ?? '',
     geojson: properties ? { properties } : null,
     weather,
+    waypoints,
   };
 }
 
