@@ -8,6 +8,8 @@ export type CoordinateMatch = LatLng & {
   /** Human label, e.g. the place name from a Google Maps URL. */
   label: string;
   source: 'coordinates' | 'google-maps';
+  /** The point came from geocoding a place name, not a coordinate in the link. */
+  approximate?: boolean;
 };
 
 export type ResolvedPlaceInput =
@@ -35,6 +37,9 @@ const GOOGLE_HOST_PATTERN = /(^|\.)google\.[a-z.]+$/i;
 const SHORT_LINK_HOSTS = new Set(['maps.app.goo.gl']);
 const SCHEME_LESS_URL_PATTERN =
   /^(?:maps\.app\.goo\.gl|goo\.gl|(?:www\.|maps\.)?google\.[a-z.]+)\//i;
+/** A Google Maps URL anywhere inside pasted share text, with or without a scheme. */
+const GOOGLE_MAPS_URL_IN_TEXT_PATTERN =
+  /(?:https?:\/\/)?(?:maps\.app\.goo\.gl|goo\.gl|(?:www\.|maps\.)?google\.[a-z.]+)\/[^\s<>"'`]+/gi;
 
 const GOOGLE_PIN_PATTERN = /!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)/;
 const GOOGLE_AT_PATTERN = /@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/;
@@ -92,6 +97,30 @@ export function isGoogleMapsUrl(input: string): boolean {
   const host = url.hostname.toLowerCase();
   const isGoogleHost = GOOGLE_HOST_PATTERN.test(host) || /^maps\.google\.[a-z.]+$/i.test(host);
   return isGoogleHost && (url.pathname.includes('/maps') || host.startsWith('maps.google.'));
+}
+
+/** Strips sentence punctuation that share text leaves glued to the URL. */
+function trimUrlTail(value: string): string {
+  return value.replace(/[)\].,;:!?'"»]+$/g, '');
+}
+
+/**
+ * Finds a Google Maps URL inside pasted text, e.g. a WhatsApp share such as
+ * `Basecamp Gunung Putri https://maps.app.goo.gl/xxxx`. Returns a scheme-qualified
+ * URL, or `null` when the text holds no Google Maps link.
+ */
+export function extractGoogleMapsUrl(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  const matches = trimmed.match(GOOGLE_MAPS_URL_IN_TEXT_PATTERN) ?? [];
+  for (const raw of matches) {
+    const cleaned = trimUrlTail(raw.trim());
+    if (!cleaned) continue;
+    const candidate = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+    if (isShortMapsLink(candidate) || isGoogleMapsUrl(candidate)) return candidate;
+  }
+  return null;
 }
 
 function safeDecode(value: string): string {
@@ -155,18 +184,21 @@ export function formatCoordinateLabel(lat: number, lng: number): string {
 
 /**
  * Instant, offline interpretation of a search box value: a pasted coordinate,
- * a Google Maps URL, a short-link notice, or a normal text query.
+ * a Google Maps URL (also when embedded in share text), a short-link notice, or
+ * a normal text query.
  */
 export function resolvePlaceInput(input: string): ResolvedPlaceInput {
   const trimmed = input.trim();
   if (!trimmed) return { kind: 'query', query: '' };
 
-  if (isShortMapsLink(trimmed)) {
+  const urlCandidate = extractGoogleMapsUrl(trimmed) ?? trimmed;
+
+  if (isShortMapsLink(urlCandidate)) {
     return { kind: 'notice', message: SHORT_MAPS_LINK_MESSAGE };
   }
 
-  if (isGoogleMapsUrl(trimmed)) {
-    const match = parseGoogleMapsUrl(trimmed);
+  if (isGoogleMapsUrl(urlCandidate)) {
+    const match = parseGoogleMapsUrl(urlCandidate);
     if (!match) return { kind: 'notice', message: MAPS_URL_WITHOUT_COORDS_MESSAGE };
     return {
       kind: 'coordinates',

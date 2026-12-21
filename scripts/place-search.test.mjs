@@ -8,13 +8,16 @@
  * - Google Maps URL extraction (`!3d!4d`, `/@lat,lng`, `?q/ll/destination`) and
  *   `/maps/place/<name>/` labels,
  * - short-link detection with the friendly clipboard notice,
+ * - Google Maps URL extraction from free share text (WhatsApp/Google Maps share),
  * - Indonesian address abbreviation expansion,
  * - distance maths + Indonesian distance labels used next to each result.
  *
  * And the server resolver for `maps.app.goo.gl` / `goo.gl/maps` links:
  * - a successful payload becomes a ready waypoint (label from the server or the
  *   `Lokasi Google Maps` fallback), whatever nesting the payload uses,
- * - HTTP/network/parse failures resolve to a safe `unavailable` status,
+ * - `approximate`/`cached` flags are carried to the UI,
+ * - a 422/5xx/timeout/`retryable` failure is retried once with a cache-buster,
+ * - server error messages and the `retryable` flag are propagated honestly,
  * - a caller abort is reported as `aborted` and never throws.
  *
  * The real source modules run; only the HTTP boundary (`fetch`) is faked.
@@ -24,7 +27,6 @@
 
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
@@ -32,7 +34,7 @@ import ts from 'typescript';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..');
 
-const tempDir = await mkdtemp(path.join(tmpdir(), 'allmova-place-search-test-'));
+const tempDir = await mkdtemp(path.join(root, 'scripts', '.place-test-'));
 
 /** Transpiles `src/lib/<name>.ts` into the temp dir, rewriting local imports. */
 const transpile = async (name) => {
@@ -82,6 +84,7 @@ try {
     parseGoogleMapsUrl,
     isShortMapsLink,
     isGoogleMapsUrl,
+    extractGoogleMapsUrl,
     resolvePlaceInput,
     normalizeIndonesianQuery,
     haversineMeters,
@@ -186,6 +189,43 @@ try {
     assert.equal(resolved.message, SHORT_MAPS_LINK_MESSAGE);
   });
 
+  await check('Google Maps links are extracted from free share text', () => {
+    assert.equal(
+      extractGoogleMapsUrl('Basecamp Gunung Putri https://maps.app.goo.gl/abc123'),
+      'https://maps.app.goo.gl/abc123',
+    );
+    assert.equal(
+      extractGoogleMapsUrl('Titik kopi: maps.app.goo.gl/xyz789'),
+      'https://maps.app.goo.gl/xyz789',
+    );
+    assert.equal(
+      extractGoogleMapsUrl(
+        'Cek ini https://www.google.com/maps/place/RSU/@-6.8915,107.6107,17z (pin)',
+      ),
+      'https://www.google.com/maps/place/RSU/@-6.8915,107.6107,17z',
+    );
+    assert.equal(
+      extractGoogleMapsUrl('(https://www.google.com/maps/@-6.89,107.61,15z).'),
+      'https://www.google.com/maps/@-6.89,107.61,15z',
+    );
+    assert.equal(extractGoogleMapsUrl('Jl. Merdeka no 1'), null);
+    assert.equal(extractGoogleMapsUrl('https://example.com/maps/@-6.89,107.61,15z'), null);
+  });
+
+  await check('resolvePlaceInput reads a Maps link inside WhatsApp share text', () => {
+    const short = resolvePlaceInput('Basecamp Gunung Putri https://maps.app.goo.gl/abc123');
+    assert.equal(short.kind, 'notice');
+    assert.equal(short.message, SHORT_MAPS_LINK_MESSAGE);
+
+    const long = resolvePlaceInput('Titik kopi https://www.google.com/maps/@-6.8915,107.6107,15z');
+    assert.equal(long.kind, 'coordinates');
+    assert.deepEqual(long.coords, [107.6107, -6.8915]);
+    assert.equal(long.source, 'google-maps');
+
+    const plain = resolvePlaceInput('Basecamp Gunung Putri');
+    assert.deepEqual(plain, { kind: 'query', query: 'Basecamp Gunung Putri' });
+  });
+
   await check('resolvePlaceInput returns a ready waypoint for coordinate pastes', () => {
     const resolved = resolvePlaceInput('(-6.8915, 107.6107)');
     assert.equal(resolved.kind, 'coordinates');
@@ -283,7 +323,12 @@ try {
     const nested = parseShortMapLinkResponse({
       result: { location: { lat: -6.8915, lng: 107.6107 }, name: 'Gedung Sate' },
     });
-    assert.deepEqual(nested, { lat: -6.8915, lng: 107.6107, label: 'Gedung Sate' });
+    assert.deepEqual(nested, {
+      lat: -6.8915,
+      lng: 107.6107,
+      label: 'Gedung Sate',
+      approximate: false,
+    });
 
     assert.equal(parseShortMapLinkResponse({ lat: 120, lng: 107 }), null);
     assert.equal(parseShortMapLinkResponse({ lat: -6.89 }), null);
@@ -291,22 +336,141 @@ try {
     assert.equal(parseShortMapLinkResponse(null), null);
   });
 
-  await check('HTTP errors resolve to unavailable instead of throwing', async () => {
+  await check('server error messages and flags are propagated', async () => {
+    const calls = [];
     const result = await withFetch(
-      () => jsonResponse({ error: 'not found' }, false, 404),
+      (url) => {
+        calls.push(url);
+        return jsonResponse(
+          { ok: false, code: 'NO_COORDS', error: 'Link tidak memuat koordinat', retryable: false },
+          false,
+          404,
+        );
+      },
       () => resolveShortMapLink(shortLink),
     );
-    assert.deepEqual(result, { ok: false, reason: 'unavailable' });
+
+    assert.equal(calls.length, 1, 'a non-retryable 404 must not be retried');
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'unavailable');
+    assert.equal(result.message, 'Link tidak memuat koordinat');
+    assert.equal(result.retryable, false);
+    assert.equal(result.status, 404);
   });
 
-  await check('network failures and unparseable bodies resolve to unavailable', async () => {
+  await check('a code without an error message still reaches the UI', async () => {
+    const result = await withFetch(
+      () => jsonResponse({ ok: false, code: 'BAD_INPUT' }, false, 400),
+      () => resolveShortMapLink(shortLink),
+    );
+    assert.equal(result.ok, false);
+    assert.equal(result.message, 'Kode: BAD_INPUT');
+    assert.equal(result.retryable, false);
+  });
+
+  await check('422 responses are retried once with a cache-buster', async () => {
+    const calls = [];
+    const result = await withFetch(
+      (url) => {
+        calls.push(url);
+        return calls.length === 1
+          ? jsonResponse({ ok: false, code: 'UPSTREAM_TIMEOUT' }, false, 422)
+          : jsonResponse({ ok: true, lat: -6.8915, lng: 107.6107, label: 'Basecamp' });
+      },
+      () => resolveShortMapLink(shortLink),
+    );
+
+    assert.equal(calls.length, 2);
+    assert.ok(!calls[0].includes('&_='));
+    assert.match(calls[1], /&_=\d+$/);
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.place.coords, [107.6107, -6.8915]);
+  });
+
+  await check('5xx and retryable:true responses are retried once', async () => {
+    const calls = [];
+    const result = await withFetch(
+      (url) => {
+        calls.push(url);
+        if (calls.length === 1) {
+          return jsonResponse({ ok: false, error: 'Server sibuk', retryable: true }, false, 503);
+        }
+        return jsonResponse({ ok: true, lat: -6.2, lng: 106.816666, label: 'Jakarta' });
+      },
+      () => resolveShortMapLink(shortLink),
+    );
+
+    assert.equal(calls.length, 2);
+    assert.match(calls[1], /&_=\d+$/);
+    assert.equal(result.ok, true);
+    assert.equal(result.place.label, 'Jakarta');
+
+    const twoHundred = [];
+    const retried = await withFetch(
+      (url) => {
+        twoHundred.push(url);
+        return twoHundred.length === 1
+          ? jsonResponse({ ok: false, error: 'Coba lagi', retryable: true }, true, 200)
+          : jsonResponse({ ok: true, lat: 1.5, lng: 2.5 });
+      },
+      () => resolveShortMapLink(shortLink),
+    );
+    assert.equal(twoHundred.length, 2);
+    assert.equal(retried.ok, true);
+  });
+
+  await check('a failure that stays failing reports the last server message', async () => {
+    const calls = [];
+    const result = await withFetch(
+      (url) => {
+        calls.push(url);
+        return jsonResponse({ ok: false, error: 'Masih gagal', retryable: true }, false, 500);
+      },
+      () => resolveShortMapLink(shortLink),
+    );
+
+    assert.equal(calls.length, 2);
+    assert.equal(result.ok, false);
+    assert.equal(result.message, 'Masih gagal');
+    assert.equal(result.retryable, true);
+    assert.equal(result.status, 500);
+  });
+
+  await check('approximate geocoded payloads are flagged', async () => {
+    const result = await withFetch(
+      () =>
+        jsonResponse({
+          ok: true,
+          lat: -6.8915,
+          lng: 107.6107,
+          label: 'Basecamp Gunung Putri',
+          approximate: true,
+          cached: true,
+        }),
+      () => resolveShortMapLink(shortLink),
+    );
+
+    assert.equal(result.ok, true);
+    assert.equal(result.approximate, true);
+    assert.equal(result.place.approximate, true);
+    assert.equal(result.cached, true);
+    assert.equal(result.place.label, 'Basecamp Gunung Putri');
+  });
+
+  await check('network failures retry once and report the network honestly', async () => {
+    const calls = [];
     const offline = await withFetch(
-      () => {
+      (url) => {
+        calls.push(url);
         throw new TypeError('Failed to fetch');
       },
       () => resolveShortMapLink(shortLink),
     );
-    assert.deepEqual(offline, { ok: false, reason: 'unavailable' });
+
+    assert.equal(calls.length, 2);
+    assert.equal(offline.ok, false);
+    assert.equal(offline.retryable, true);
+    assert.match(offline.message, /Tidak dapat menghubungi server/);
 
     const garbage = await withFetch(
       () => ({
@@ -318,7 +482,8 @@ try {
       }),
       () => resolveShortMapLink(shortLink),
     );
-    assert.deepEqual(garbage, { ok: false, reason: 'unavailable' });
+    assert.equal(garbage.ok, false);
+    assert.match(garbage.message, /HTTP 200/);
   });
 
   await check('a caller abort is reported as aborted, never thrown', async () => {
@@ -333,7 +498,9 @@ try {
     await new Promise((resolve) => setTimeout(resolve, 5));
     controller.abort();
 
-    assert.deepEqual(await pending, { ok: false, reason: 'aborted' });
+    const aborted = await pending;
+    assert.equal(aborted.ok, false);
+    assert.equal(aborted.reason, 'aborted');
 
     const preAborted = new AbortController();
     preAborted.abort();
@@ -341,7 +508,8 @@ try {
       () => jsonResponse({ lat: -6.8915, lng: 107.6107 }),
       () => resolveShortMapLink(shortLink, preAborted.signal),
     );
-    assert.deepEqual(result, { ok: false, reason: 'aborted' });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'aborted');
   });
 
   await check('an empty short link is rejected without a request', async () => {
@@ -351,7 +519,9 @@ try {
       },
       () => resolveShortMapLink('   '),
     );
-    assert.deepEqual(result, { ok: false, reason: 'unavailable' });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, 'unavailable');
+    assert.equal(result.retryable, false);
   });
 } finally {
   await rm(tempDir, { recursive: true, force: true });
