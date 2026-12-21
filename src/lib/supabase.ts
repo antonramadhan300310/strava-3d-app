@@ -7,6 +7,7 @@ import {
   type CuratedRoute,
   type CuratedRouteRow,
 } from './curatedRoutes';
+import { serializeHikeWaypoints, type HikeWaypoint } from './hikeWaypoints';
 import type { ActivityWeather } from './weatherService';
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL ?? '';
@@ -80,31 +81,57 @@ type GeoJsonWrite = GeoJsonGeometry | {
   geometry: GeoJsonGeometry;
 };
 
-type GeometryWriteResult = { error: { message: string } | null; data?: unknown };
+type GeometryWriteResult = { error: { message: string; code?: string } | null; data?: unknown };
 
 function toFeature(geometry: GeoJsonGeometry, properties: Record<string, unknown>): GeoJsonWrite {
   return { type: 'Feature', properties, geometry };
 }
+
+/** A row written with the optional `waypoints` column, retried without it. */
+type WriteOptions = { dropExtension: boolean };
+
+type WriteExtension = {
+  /** True when the payload carries an optional column that may not exist yet. */
+  hasExtension: boolean;
+  /** True when the error says the optional column is missing from the schema. */
+  isMissingColumn: (error: { message: string; code?: string }) => boolean;
+};
 
 /**
  * Tries the richest representation first: a GeoJSON Feature carrying weather
  * properties, then a plain geometry, then the same geometry without timestamps.
  * The last two attempts keep the original behaviour when the column is a strict
  * PostGIS `geometry`.
+ *
+ * When `extension` is present, an error that names the optional column drops
+ * that column and retries the same geometry, so an app update never fails on a
+ * database that has not run the migration yet.
  */
 async function writeGeometryWithFallback(
-  write: (geometry: GeoJsonWrite) => Promise<GeometryWriteResult>,
+  write: (geometry: GeoJsonWrite, options: WriteOptions) => Promise<GeometryWriteResult>,
   coordinates: LngLatEle[],
   properties?: Record<string, unknown>,
+  extension?: WriteExtension,
 ): Promise<void> {
   const attempts: GeoJsonWrite[] = [];
   if (properties) attempts.push(toFeature(toLineStringZGeometry(coordinates), properties));
   attempts.push(toLineStringZGeometry(coordinates));
   if (hasTimestamps(coordinates)) attempts.push(toLineStringZGeometry(coordinates, false));
 
+  let dropExtension = false;
   let lastError: { message: string } | null = null;
   for (const geometry of attempts) {
-    const result = await write(geometry);
+    let result = await write(geometry, { dropExtension });
+    if (
+      result.error &&
+      extension &&
+      extension.hasExtension &&
+      !dropExtension &&
+      extension.isMissingColumn(result.error)
+    ) {
+      dropExtension = true;
+      result = await write(geometry, { dropExtension });
+    }
     if (!result.error) return;
     lastError = result.error;
   }
@@ -156,34 +183,59 @@ export type RecordedActivity = {
   weather?: ActivityWeather | null;
   /** Optional perceived exertion (1–10) embedded into the GeoJSON properties. */
   rpe?: number | null;
+  /** Hike "Tandai Pos" pins, stored in the `waypoints` column. */
+  waypoints?: HikeWaypoint[];
 };
+
+/**
+ * A database that has not run the `activities.waypoints` migration answers
+ * with `42703` (select) or `PGRST204` (insert/update schema cache) and names
+ * the column in the message.
+ */
+function isMissingWaypointsColumn(error: { message: string; code?: string }): boolean {
+  if (error.code === '42703' || error.code === 'PGRST204') return true;
+  return /waypoints/i.test(error.message);
+}
 
 export async function saveRecordedActivity(activity: RecordedActivity): Promise<void> {
   if (!activity.userId) throw new Error('Sesi login tidak ditemukan. Silakan masuk kembali.');
   const supabase = getClient();
+  const waypoints = serializeHikeWaypoints(activity.waypoints ?? []);
   const properties: Record<string, unknown> = {};
   if (activity.weather) properties.weather = activity.weather;
   if (typeof activity.rpe === 'number') properties.rpe = activity.rpe;
+  // The GeoJSON copy keeps the pins readable on a database without the column.
+  if (waypoints.length > 0) properties.waypoints = waypoints;
+
+  const row = {
+    user_id: activity.userId,
+    title: activity.title,
+    activity_type: activity.activityType,
+    is_planned_route: false,
+    distance_meters: activity.distanceMeters,
+    elevation_gain: activity.elevationGain,
+    duration_seconds: activity.durationSeconds,
+  };
 
   await writeGeometryWithFallback(
-    async (geometry) =>
+    async (geometry, options) =>
       supabase.from('activities').insert({
-        user_id: activity.userId,
-        title: activity.title,
-        activity_type: activity.activityType,
-        is_planned_route: false,
-        distance_meters: activity.distanceMeters,
-        elevation_gain: activity.elevationGain,
-        duration_seconds: activity.durationSeconds,
+        ...row,
         geojson: geometry,
+        ...(waypoints.length > 0 && !options.dropExtension ? { waypoints } : {}),
       }),
     activity.coordinates,
     Object.keys(properties).length > 0 ? properties : undefined,
+    {
+      hasExtension: waypoints.length > 0,
+      isMissingColumn: isMissingWaypointsColumn,
+    },
   );
 }
 
 const ACTIVITY_COLUMNS =
   'id,user_id,title,activity_type,is_planned_route,distance_meters,elevation_gain,duration_seconds,geojson,created_at';
+const ACTIVITY_COLUMNS_WITH_WAYPOINTS = `${ACTIVITY_COLUMNS},waypoints`;
 
 /**
  * Loads the signed-in account's saved activities, newest first.
@@ -197,12 +249,22 @@ export async function fetchActivities(userId: string): Promise<ActivityRecord[]>
   if (!userId) return [];
 
   const supabase = getClient();
-  const { data, error } = await supabase
-    .from('activities')
-    .select(ACTIVITY_COLUMNS)
-    .eq('user_id', userId)
-    .order('created_at', { ascending: false });
+  const query = async (columns: string) => {
+    const response = await supabase
+      .from('activities')
+      .select(columns)
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false });
+    return { data: response.data as unknown, error: response.error };
+  };
 
+  let result = await query(ACTIVITY_COLUMNS_WITH_WAYPOINTS);
+  // A database without the column still lists every activity, just without pins.
+  if (result.error && isMissingWaypointsColumn(result.error)) {
+    result = await query(ACTIVITY_COLUMNS);
+  }
+
+  const { data, error } = result;
   if (error) throw new Error(error.message);
   if (!Array.isArray(data)) return [];
 
@@ -250,6 +312,38 @@ export async function updateActivityTrack(
         .eq('user_id', userId),
     track.coordinates,
   );
+}
+
+/**
+ * Rewrites the hike waypoints of an activity. The dedicated column is the
+ * primary store; on a database without it the pins are merged into the GeoJSON
+ * Feature properties, which the reader also understands.
+ */
+export async function updateActivityWaypoints(
+  id: string | number,
+  waypoints: HikeWaypoint[],
+  userId: string,
+  options: { coordinates: LngLatEle[]; properties?: Record<string, unknown> | null },
+): Promise<'column' | 'geojson'> {
+  if (!userId) throw new Error('Sesi login tidak ditemukan. Silakan masuk kembali.');
+  const supabase = getClient();
+  const clean = serializeHikeWaypoints(waypoints);
+
+  const { error } = await supabase
+    .from('activities')
+    .update({ waypoints: clean })
+    .eq('id', id)
+    .eq('user_id', userId);
+  if (!error) return 'column';
+  if (!isMissingWaypointsColumn(error)) throw new Error(error.message);
+
+  await updateActivityProperties(
+    id,
+    options.coordinates,
+    { ...(options.properties ?? {}), waypoints: clean },
+    userId,
+  );
+  return 'geojson';
 }
 
 /**

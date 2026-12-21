@@ -1,5 +1,6 @@
 import { normalizeActivityType, type ActivityType } from './valhalla';
 import type { AcceptedPoint } from './metrics';
+import { parseHikeWaypoints, type HikeWaypoint } from './hikeWaypoints';
 import { readScopedStorage, removeScopedStorage, writeScopedStorage } from './userStorage';
 
 const STORAGE_KEY = 'tracker3d:active-session:v1';
@@ -17,6 +18,8 @@ export type SavedSession = {
   /** Epoch milliseconds of the last backup, used to label the restore prompt. */
   savedAt: number;
   points: AcceptedPoint[];
+  /** Hike "Tandai Pos" pins marked during this session. */
+  waypoints?: HikeWaypoint[];
 };
 
 /**
@@ -56,6 +59,8 @@ export function loadSession(): SavedSession | null {
       startedAt: Number.isFinite(parsed.startedAt) ? Number(parsed.startedAt) : Date.now(),
       savedAt: Number.isFinite(parsed.savedAt) ? Number(parsed.savedAt) : Date.now(),
       points: parsed.points,
+      // Older drafts have no waypoints; the reader returns [] for them.
+      waypoints: parseHikeWaypoints(parsed.waypoints),
     };
   } catch {
     return null;

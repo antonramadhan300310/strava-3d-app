@@ -14,6 +14,7 @@ Backend memakai **Supabase PostgreSQL + PostGIS**. Skema dibentuk oleh enam migr
 | `20261126010000_curated_routes.sql` | Tabel `curated_routes` + RLS baca aktif. |
 | `20261127010000_profile_plan_aliases.sql` | RPC membaca alias kolom plan (`plan_tier`, `expires_at`, dst). |
 | `20261128010000_announcements.sql` | Tabel `announcements` + RLS baca aktif. |
+| `20261221000000_activity_waypoints.sql` | Kolom `activities.waypoints` (jsonb, default `[]`) untuk pos Mode Hike. |
 
 ---
 
@@ -142,6 +143,7 @@ Menyimpan **rekaman** (`is_planned_route = false`) maupun **rute rencana** (`is_
 | `elevation_gain` | `numeric` | Total tanjakan (setelah deadband). |
 | `duration_seconds` | `numeric` | Durasi aktif (wall-clock). |
 | `geojson` | `geometry` | LineString PostGIS; PostgREST mengembalikan hex EWKB (klien mem-parse via `parseActivityGeometry`). Properti tambahan (`sport_type`, `routing_mode`, `elevation_profile`, `curated_route_id`, `weather`, `rpe`) disimpan di properties GeoJSON. |
+| `waypoints` | `jsonb` | `not null default '[]'` — pos hike (`id`, `name`, `category`, `lat`, `lng`, `elevation`, `distanceFromStart`, `elapsedSeconds`, `createdAt`). Baris lama tanpa kolom ini dibaca sebagai `[]`; klien juga menerima salinan `waypoints` di properties GeoJSON sebagai fallback. |
 | `created_at` | `timestamptz` | Waktu simpan. |
 
 ### 2.3 `public.curated_routes`

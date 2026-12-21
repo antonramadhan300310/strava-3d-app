@@ -26,6 +26,8 @@ import ElevationChart from '@/components/ElevationChart';
 import FlyoverExportSheet from '@/components/FlyoverExportSheet';
 import ShareActivitySheet from '@/components/ShareActivitySheet';
 import ActivityWeatherCard from '@/components/ActivityWeatherCard';
+import WaypointList from '@/components/WaypointList';
+import WaypointOverlayCard from '@/components/WaypointOverlayCard';
 import ActivityRpeCard from '@/components/ActivityRpeCard';
 import VirtualPowerCard from '@/components/VirtualPowerCard';
 import AthleteProfileSheet from '@/components/AthleteProfileSheet';
@@ -48,6 +50,13 @@ import { buildFlyoverPath, type FlyoverSample } from '@/lib/flyover';
 import { loadOfflineRegions } from '@/lib/offlineMapStorage';
 import { buildRouteMilestones } from '@/lib/routeMilestones';
 import {
+  buildWaypointPins,
+  removeHikeWaypoint,
+  renameHikeWaypoint,
+  waypointOverlayAtProgress,
+  type HikeWaypoint,
+} from '@/lib/hikeWaypoints';
+import {
   averageSpeedKmh,
   formatDistanceKm,
   formatDuration,
@@ -60,6 +69,7 @@ import {
   getSupabaseClientOrNull,
   updateActivityProperties,
   updateActivityTrack,
+  updateActivityWaypoints,
 } from '@/lib/supabase';
 import { computeCyclingPowerAnalysis, getActivityRpe, storeActivityRpe } from '@/lib/powerAndEffort';
 import { loadRiderProfile, type RiderProfile } from '@/lib/riderProfile';
@@ -241,6 +251,10 @@ export default function ActivityDetail({
   }, [activity]);
 
   const path = useMemo(() => buildFlyoverPath(activity.coordinates), [activity.coordinates]);
+  // Legacy rows have no waypoints; the memo keeps one array identity per row so
+  // the flyover pins are not rebuilt on every render.
+  const waypoints = useMemo(() => activity.waypoints ?? [], [activity.waypoints]);
+  const canEditWaypoints = Boolean(user && activity.userId && user.id === activity.userId);
 
   const handleFrame = useCallback((sample: FlyoverSample, progress: number) => {
     mapRef.current?.applyFrame(sample, progress);
@@ -258,6 +272,10 @@ export default function ActivityDetail({
     () => (path ? flyoverDurationMs(path.totalMeters) / playback.speed : undefined),
     [path, playback.speed],
   );
+  const waypointPins = useMemo(
+    () => (path ? buildWaypointPins(waypoints, path) : []),
+    [path, waypoints],
+  );
   // The pop-up must not cover the header/HUD or the stats card. The card is
   // roughly 46vh tall plus its tab bar and controls, so the bottom inset is
   // derived from the viewport; clean mode hides the card entirely.
@@ -266,6 +284,43 @@ export default function ActivityDetail({
     const viewportHeight = typeof window === 'undefined' ? 844 : window.innerHeight;
     return { top: 190, bottom: Math.round(viewportHeight * 0.62) };
   }, [cleanMode]);
+
+  const activeWaypoint = useMemo(
+    () => waypointOverlayAtProgress(waypointPins, playback.progress, progressDurationMs ?? 0),
+    [waypointPins, playback.progress, progressDurationMs],
+  );
+
+  /** Writes the waypoint list back to Supabase and swaps the open row. */
+  const persistWaypoints = useCallback(
+    async (next: HikeWaypoint[]) => {
+      if (!canEditWaypoints || !user) return;
+      try {
+        await updateActivityWaypoints(activity.id, next, user.id, {
+          coordinates: activity.coordinates,
+          properties: activity.geojson?.properties ?? null,
+        });
+        onTrackUpdated({ ...activity, waypoints: next });
+        onNotice(next.length === 0 ? 'Semua pos dihapus.' : 'Daftar pos diperbarui.');
+      } catch (cause) {
+        onNotice(cause instanceof Error ? cause.message : 'Gagal menyimpan pos.');
+      }
+    },
+    [activity, canEditWaypoints, onNotice, onTrackUpdated, user],
+  );
+
+  const handleWaypointRename = useCallback(
+    (id: string, name: string) => {
+      void persistWaypoints(renameHikeWaypoint(waypoints, id, name));
+    },
+    [persistWaypoints, waypoints],
+  );
+
+  const handleWaypointDelete = useCallback(
+    (id: string) => {
+      void persistWaypoints(removeHikeWaypoint(waypoints, id));
+    },
+    [persistWaypoints, waypoints],
+  );
 
   /** Drives the map to one export frame; the exporter owns the timing. */
   const captureExportFrame = useCallback(
@@ -442,6 +497,7 @@ export default function ActivityDetail({
         milestones={milestones}
         progressDurationMs={progressDurationMs}
         milestoneSafeArea={milestoneSafeArea}
+        waypoints={waypoints}
       />
 
       {/* In clean mode a tap anywhere on the map brings the controls back. */}
@@ -546,6 +602,17 @@ export default function ActivityDetail({
         }`}
         aria-hidden={cleanMode}
       >
+        {/* Anchored above the stats card, so the highlight never covers the
+            header, the telemetry HUD or the action buttons. */}
+        {activeWaypoint && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-full mb-2 flex justify-center px-3">
+            <WaypointOverlayCard
+              waypoint={activeWaypoint.waypoint}
+              frame={activeWaypoint.frame}
+            />
+          </div>
+        )}
+
         <div className="mx-auto flex w-full max-w-md flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#151B1D]/92 shadow-2xl backdrop-blur">
           <div
             className="flex gap-1 border-b border-white/10 p-1.5"
@@ -644,6 +711,26 @@ export default function ActivityDetail({
                     value={formatActivityType(activity.activityType)}
                   />
                 </dl>
+
+                {waypoints.length > 0 && (
+                  <div className="mt-2.5">
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <p className="text-[11px] font-semibold text-slate-100">
+                        Pos Tersimpan ({waypoints.length})
+                      </p>
+                      {canEditWaypoints && (
+                        <span className="text-[9px] text-slate-500">
+                          Ubah nama atau hapus pos
+                        </span>
+                      )}
+                    </div>
+                    <WaypointList
+                      waypoints={waypoints}
+                      onRename={canEditWaypoints ? handleWaypointRename : undefined}
+                      onDelete={canEditWaypoints ? handleWaypointDelete : undefined}
+                    />
+                  </div>
+                )}
 
                 <ActivityWeatherCard weather={weather} loading={weatherLoading} />
 

@@ -294,6 +294,31 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   `flyoverExporter.ts` paints the same pill onto the video canvas at the cover-scaled
   position (`720×1280` design space, HUD-safe), so Feed/Story exports match the preview.
   Tests: `npm run test:milestones`.
+- `src/lib/hikeWaypoints.ts` + `src/lib/waypointMarker.ts` + `src/components/HikeWaypointSheet.tsx`
+  + `src/components/WaypointList.tsx` + `src/components/WaypointOverlayCard.tsx` — **Tandai Pos**
+  for Mode Hike. `HikeWaypoint` (`id`, `name`, `category` `pos|water|camp|summit|basecamp`, `lat`,
+  `lng`, `elevation`, `distanceFromStart`, `elapsedSeconds`, `createdAt`) lives in
+  `hikeWaypoints.ts` together with `WAYPOINT_CATEGORY_META` (label, accent, 24×24 stroke icon
+  markup used by both the React `WaypointIcon` and the map pin), `nextWaypointName`
+  (count of the same category + 1 → "Pos 1", "Pos 2"), `createHikeWaypoint`,
+  `parseHikeWaypoints` (tolerant: JSON string/array, drops out-of-range or duplicate rows,
+  `null`/`undefined` → `[]` so legacy rows keep working), `add`/`rename`/`remove`,
+  `formatWaypointElevation` (`1.850 mdpl`), `formatWaypointElapsed` (`HH:MM:SS`),
+  `formatWaypointDistance` (`1,2 km`), `waypointProgressOnRoute` (stored `distanceFromStart`,
+  else nearest vertex) and the flyover overlay maths: `buildWaypointPins`,
+  `shouldShowWaypointLabels` (labels dropped above 12 pins), `waypointOverlayFrame`
+  (fade 220 ms → hold → fade 320 ms, 12 px drift) and `waypointOverlayAtProgress`
+  (`WAYPOINT_OVERLAY_MS` 2.8 s window derived from `progress` alone, so a pin fires once per
+  pass, a later pin replaces it and a reset to 0 shows nothing). `useActivityRecorder` exposes
+  `waypoints`, `captureWaypointDraft()` (locks the last accepted fix, elevation, distance and
+  active seconds at the moment "+ Tandai Pos" is tapped — the recording never pauses),
+  `addWaypoint`, `renameWaypoint` and `deleteWaypoint`; the pins ride in the session draft
+  (`SavedSession.waypoints`), the offline queue and the `activities.waypoints` column.
+  `FlyoverMap` draws each pin as an HTML `maplibregl.Marker` (icon + name, no labels when dense)
+  and `ActivityDetail` shows the highlight card while `playback.progress` is inside a pin's
+  window. Rename/delete live in `WaypointList` (two-tap delete) and are persisted through
+  `updateActivityWaypoints`, which falls back to the GeoJSON properties on a database without
+  the column. Tests: `node scripts/hike-waypoints.test.mjs`.
 - `src/lib/heatmapCache.ts` — splits every track into ~11 m `segmentKey` buckets and sums how
   often each one was ridden into a `weight` property.
 - `src/lib/heatmapRenderer.ts` — paint for the three heatmap layers: charcoal `casing`
@@ -575,7 +600,8 @@ npm run test:icons          # launcher PNGs: A present/centred/unclipped, no any
 npm run test:milestones     # adaptive km intervals, polyline interpolation, pop-up spring/fade, safe area (scripts/route-milestones.test.mjs)
 npm run test:notifications  # workout reminder schedule + FCM payload/token helpers (scripts/notification-push.test.mjs)
 npm run test:manifest       # Android 13/14 manifest merge, google-services gating, CI secret injection (scripts/android-manifest.test.mjs)
-npm test                    # all of the above
+node scripts/hike-waypoints.test.mjs  # pos numbering, parse/fallback, flyover overlay timing
+npm test                    # all of the above (the waypoint suite is run separately)
 ```
 
 All of them transpile the real `src/lib/*.ts` with the `typescript` package and stub only the
