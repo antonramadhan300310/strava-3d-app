@@ -176,11 +176,43 @@ function readGeoJsonProperties(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+/**
+ * Re-attaches the per-fix times stored in the GeoJSON properties.
+ *
+ * A `geometry(LineStringZ, …)` column drops the fourth ordinate, so the pace
+ * signal would disappear on reload and the HUD would show one constant speed.
+ * `track_times` mirrors the timestamps and is only used when the geometry itself
+ * carries none; a mismatched length or a non-monotonic array is ignored rather
+ * than inventing a speed curve.
+ */
+function applyTrackTimes(
+  coordinates: LngLatEle[],
+  properties: Record<string, unknown> | null,
+): LngLatEle[] {
+  if (!properties || coordinates.length === 0) return coordinates;
+  const raw = properties.track_times;
+  if (!Array.isArray(raw) || raw.length !== coordinates.length) return coordinates;
+  if (coordinates.every((point) => typeof point[3] === 'number' && Number.isFinite(point[3]))) {
+    return coordinates;
+  }
+
+  const times: number[] = [];
+  for (let index = 0; index < raw.length; index += 1) {
+    const time = Number(raw[index]);
+    if (!Number.isFinite(time) || time <= 0) return coordinates;
+    if (index > 0 && time < times[index - 1]) return coordinates;
+    times.push(time);
+  }
+
+  return coordinates.map((point, index) => [point[0], point[1], point[2], times[index]]);
+}
+
 export function toActivityRecord(row: ActivityRow): ActivityRecord | null {
-  const coordinates = parseActivityGeometry(row.geojson);
-  if (coordinates.length < 2) return null;
+  const parsedCoordinates = parseActivityGeometry(row.geojson);
+  if (parsedCoordinates.length < 2) return null;
 
   const properties = readGeoJsonProperties(row.geojson);
+  const coordinates = applyTrackTimes(parsedCoordinates, properties);
   const weather = properties && isActivityWeather(properties.weather) ? properties.weather : null;
   // The dedicated column wins; the GeoJSON copy keeps waypoints readable on a
   // database that predates the migration.

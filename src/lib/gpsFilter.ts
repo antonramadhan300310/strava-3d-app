@@ -88,9 +88,24 @@ const ELEVATION_GAIN_WINDOW = 3;
 
 /** Post-recording simplification tolerance; corners deviate far more than this. */
 export const POLYLINE_CLEANUP_TOLERANCE_METERS = 1.5;
+/**
+ * Longest stretch (in seconds) the saved geometry may go without a vertex.
+ *
+ * A pure geometric RDP pass deletes every fix on a straight road, and the HUD
+ * derives speed from consecutive vertices: two vertices ten minutes apart mean
+ * one constant speed for the whole clip. Keeping one fix every few seconds
+ * preserves the pace signal (acceleration/braking) without storing every 1 Hz
+ * fix.
+ */
+export const POLYLINE_CLEANUP_MAX_GAP_MS = 4000;
 /** A stop shorter than this is still part of the ride. */
 const TAIL_WINDOW_MS = 45000;
 const TAIL_CLUSTER_METERS = 12;
+/**
+ * A tail this fast is real slow movement (a hike, a walk), not a stopped phone;
+ * collapsing it would erase the last stretch of the track.
+ */
+const TAIL_MAX_SPEED_KMH = 3;
 
 const METERS_PER_DEG_LAT = 111320;
 
@@ -646,10 +661,16 @@ function perpendicularMeters(
  *
  * Only points that sit within `toleranceMeters` of the chord are dropped, so a
  * real corner (which deviates by far more than a metre) is always kept.
+ *
+ * `maxGapMs` adds a temporal floor on top of the geometric tolerance: the
+ * result keeps at least one point every `maxGapMs`, because the video HUD reads
+ * speed from consecutive vertices and a purely geometric pass would collapse a
+ * straight road into its two endpoints (constant speed for the whole clip).
  */
-export function simplifyTrack<T extends { lng: number; lat: number }>(
+export function simplifyTrack<T extends { lng: number; lat: number; time?: number }>(
   points: T[],
   toleranceMeters = POLYLINE_CLEANUP_TOLERANCE_METERS,
+  options: { maxGapMs?: number } = {},
 ): T[] {
   if (points.length <= 2) return [...points];
 
@@ -682,6 +703,25 @@ export function simplifyTrack<T extends { lng: number; lat: number }>(
     }
   }
 
+  const maxGapMs = options.maxGapMs ?? 0;
+  if (maxGapMs > 0 && points.some((point) => typeof point.time === 'number')) {
+    let lastKept = 0;
+    for (let index = 1; index < points.length - 1; index += 1) {
+      const keptTime = points[lastKept].time;
+      const time = points[index].time;
+      if (keep[index] === 1) {
+        lastKept = index;
+      } else if (
+        typeof keptTime === 'number' &&
+        typeof time === 'number' &&
+        time - keptTime >= maxGapMs
+      ) {
+        keep[index] = 1;
+        lastKept = index;
+      }
+    }
+  }
+
   return points.filter((_, index) => keep[index] === 1);
 }
 
@@ -689,8 +729,10 @@ export function simplifyTrack<T extends { lng: number; lat: number }>(
  * Drops the micro zig-zag a stationary phone records at the end of a ride.
  *
  * When the last 45 seconds stay inside a 12 m cluster the athlete has stopped,
- * so those points are replaced by the final one. Real corners are untouched:
- * the tail is only collapsed when it never leaves the cluster.
+ * so those points are replaced by the final one. Real corners are untouched,
+ * and neither is real slow movement: a 12 m cluster inside eight seconds is a
+ * 5 km/h walk, not a stop, so the implied tail speed must stay under
+ * `TAIL_MAX_SPEED_KMH` before the tail is collapsed.
  */
 function collapseStationaryTail(points: AcceptedPoint[]): AcceptedPoint[] {
   if (points.length < 5) return points;
@@ -704,6 +746,12 @@ function collapseStationaryTail(points: AcceptedPoint[]): AcceptedPoint[] {
   }
 
   if (points.length - startIndex < 4) return points;
+
+  const tailSeconds = (last.time - points[startIndex].time) / 1000;
+  const tailMeters = metersBetween(points[startIndex], last);
+  const impliedKmh = tailSeconds > 0 ? (tailMeters / tailSeconds) * 3.6 : 0;
+  if (impliedKmh > TAIL_MAX_SPEED_KMH) return points;
+
   return [...points.slice(0, startIndex + 1), last];
 }
 
@@ -749,7 +797,9 @@ export function cleanupRecordedPolyline(points: AcceptedPoint[]): AcceptedPoint[
 
   const anchored = dropColdStartOutlier(points);
   const collapsed = collapseStationaryTail(anchored);
-  const simplified = simplifyTrack(collapsed);
+  const simplified = simplifyTrack(collapsed, POLYLINE_CLEANUP_TOLERANCE_METERS, {
+    maxGapMs: POLYLINE_CLEANUP_MAX_GAP_MS,
+  });
   if (simplified.length < 2) return points.map((point) => ({ ...point }));
   return simplified;
 }

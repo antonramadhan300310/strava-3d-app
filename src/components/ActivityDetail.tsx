@@ -424,6 +424,7 @@ export default function ActivityDetail({
           coordinates: result.coordinates,
         },
         user.id,
+        activity.geojson?.properties ?? undefined,
       );
 
       onTrackUpdated({
