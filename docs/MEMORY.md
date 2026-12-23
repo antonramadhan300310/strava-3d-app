@@ -148,6 +148,21 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     `FlyoverQuickActions` dan digerbang Pro lewat `requirePro('Stiker Video HUD khusus Pro.')` di
     `ActivityDetail`. Tes: `node scripts/hud-video.test.mjs`. OTA-safe: tanpa perubahan `android/`,
     dependency, `capacitor.config.ts`, atau `package.json`.
+16. **Redesign borderless Stiker Video HUD (Cockpit POV / Minimalist Bottom)** —
+    `hudVideoExporter.ts` tidak lagi menggambar kartu atau pil gelap: semua angka, label, busur
+    gauge, garis mini-map, watermark, dan tag Pos melayang langsung di atas latar hitam `#000000`
+    atau green screen `#00FF00`. Palet: angka putih `#FFFFFF`, label/jarum/progres **lime ALLMOVA
+    `#B9F51E`** (gradien `#D5FF24 → #69D900`), trek dasar `rgba(255,255,255,0.28)`; di green screen
+    aksen jadi putih agar tidak ikut ter-key, watermark memakai mark putih, dan tidak ada
+    drop-shadow. Preset **Cockpit POV**: SLOPE kiri-atas, ELEV GAIN kanan-atas, busur speed/pace di
+    tepi kiri dan busur elevasi di tepi kanan, mini-map polos + JARAK/DURASI kanan-bawah, watermark
+    + tag Pos kiri-bawah, bagian tengah 60–70 % kosong. Preset **Minimalist Bottom**: atas & tengah
+    kosong, empat metrik + mini-map + watermark di pita bawah. `src/lib/hudMetrics.ts` (baru,
+    DOM-free) menghitung `slopePercentAt` (regresi least-squares ±150 m), `elevationAtDistance`,
+    `elevationRatio`, `buildElevationProfile`, dan `formatSlopePercent` (`+4%`, `0%`, `-3%`).
+    `HudVideoSheet` memakai nama preset baru dan preview `<canvas>` tetap memakai `renderHudFrame`
+    yang sama. OTA-safe: tanpa perubahan `android/`, dependency, `capacitor.config.ts`, atau
+    `package.json`. Tes: `node scripts/hud-video.test.mjs`.
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting
 

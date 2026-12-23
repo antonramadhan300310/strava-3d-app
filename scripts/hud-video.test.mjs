@@ -32,6 +32,24 @@ function coordinate(north) {
   return [BASE_LNG, BASE_LAT + north / METERS_PER_DEG_LAT, 100];
 }
 
+/** `[lng, lat, ele]` coordinate `north` metres from the base at `elevation`. */
+function elevationCoordinate(north, elevation) {
+  return [BASE_LNG, BASE_LAT + north / METERS_PER_DEG_LAT, elevation];
+}
+
+/** Minimal `MilestoneRoute` shape (coordinates + cumulative + total). */
+function routeOf(coordinates) {
+  const cumulative = [0];
+  for (let index = 1; index < coordinates.length; index += 1) {
+    const previous = coordinates[index - 1];
+    const current = coordinates[index];
+    const dx = (current[0] - previous[0]) * METERS_PER_DEG_LNG;
+    const dy = (current[1] - previous[1]) * METERS_PER_DEG_LAT;
+    cumulative.push(cumulative[index - 1] + Math.hypot(dx, dy));
+  }
+  return { coordinates, cumulative, totalMeters: cumulative[cumulative.length - 1] };
+}
+
 const tempDir = await mkdtemp(path.join(tmpdir(), 'allmova-hud-video-test-'));
 const transpile = async (name) => {
   const source = await readFile(path.join(root, 'src/lib', `${name}.ts`), 'utf8');
@@ -47,6 +65,7 @@ const transpile = async (name) => {
 await transpile('recordingDuration');
 await transpile('flyoverStats');
 await transpile('hudTimeline');
+await transpile('hudMetrics');
 
 const results = [];
 async function check(name, fn) {
@@ -72,6 +91,13 @@ try {
     formatHudTrimRange,
     hudProgressAtTrimOffset,
   } = await import(pathToFileURL(path.join(tempDir, 'hudTimeline.mjs')).href);
+  const {
+    buildElevationProfile,
+    elevationAtDistance,
+    elevationRatio,
+    formatSlopePercent,
+    slopePercentAt,
+  } = await import(pathToFileURL(path.join(tempDir, 'hudMetrics.mjs')).href);
 
   // 11 points, 100 m apart, one every 10 s → a 100 s activity.
   const timedTrack = Array.from({ length: 11 }, (_, index) =>
@@ -221,6 +247,85 @@ try {
   await check('formatHudTrimRange: 01:10 – 01:40 (30 dtk)', () => {
     const window = clampHudTrimWindow(70, 100, 600);
     assert.equal(formatHudTrimRange(window), '01:10 – 01:40 (30 dtk)');
+  });
+
+  // 21 points, 100 m apart, +5 m per point → a steady +5% climb.
+  const climbRoute = routeOf(
+    Array.from({ length: 21 }, (_, index) => elevationCoordinate(index * 100, 100 + index * 5)),
+  );
+  const climbProfile = buildElevationProfile(climbRoute);
+
+  await check('elevation profile: min, max and total distance', () => {
+    assert.ok(climbProfile);
+    assert.equal(climbProfile.min, 100);
+    assert.equal(climbProfile.max, 200);
+    assert.ok(Math.abs(climbProfile.totalMeters - 2000) < 0.5);
+  });
+
+  await check('elevation profile: null without two altitudes', () => {
+    assert.equal(buildElevationProfile(null), null);
+    assert.equal(
+      buildElevationProfile(
+        routeOf([
+          [BASE_LNG, BASE_LAT],
+          elevationCoordinate(100, 100),
+        ]),
+      ),
+      null,
+    );
+  });
+
+  await check('elevationAtDistance: interpolates between vertices', () => {
+    const middle = elevationAtDistance(climbProfile, 250);
+    assert.ok(middle !== null && Math.abs(middle - 112.5) < 1e-6, `unexpected ${middle}`);
+    assert.equal(elevationAtDistance(climbProfile, -50), 100);
+    assert.equal(elevationAtDistance(climbProfile, 99_999), 200);
+    assert.equal(elevationAtDistance(null, 10), null);
+  });
+
+  await check('elevationRatio: min → 0, max → 1, middle → 0.5', () => {
+    assert.equal(elevationRatio(climbProfile, 0), 0);
+    assert.ok(elevationRatio(climbProfile, 2000) > 0.999);
+    assert.ok(Math.abs(elevationRatio(climbProfile, 1000) - 0.5) < 1e-6);
+    assert.equal(elevationRatio(null, 500), 0);
+  });
+
+  await check('slopePercentAt: +5% climb, -4% descent, flat 0%', () => {
+    assert.ok(Math.abs(slopePercentAt(climbProfile, 1000) - 5) < 0.2);
+    assert.ok(Math.abs(slopePercentAt(climbProfile, 0) - 5) < 0.2);
+
+    const descent = buildElevationProfile(
+      routeOf(
+        Array.from({ length: 21 }, (_, index) =>
+          elevationCoordinate(index * 100, 200 - index * 4),
+        ),
+      ),
+    );
+    assert.ok(Math.abs(slopePercentAt(descent, 1000) + 4) < 0.2);
+
+    const flat = buildElevationProfile(
+      routeOf(Array.from({ length: 21 }, (_, index) => elevationCoordinate(index * 100, 100))),
+    );
+    assert.equal(slopePercentAt(flat, 1000), 0);
+    assert.equal(slopePercentAt(null, 500), 0);
+  });
+
+  await check('slopePercentAt: short and end-of-route input never NaN', () => {
+    const shortRoute = buildElevationProfile(
+      routeOf([elevationCoordinate(0, 100), elevationCoordinate(100, 104)]),
+    );
+    const grade = slopePercentAt(shortRoute, 0);
+    assert.ok(Number.isFinite(grade) && Math.abs(grade - 4) < 0.2);
+    assert.ok(Number.isFinite(slopePercentAt(climbProfile, 2000)));
+    assert.ok(Number.isFinite(slopePercentAt(climbProfile, Number.NaN)));
+  });
+
+  await check('formatSlopePercent: signed, rounded, no NaN', () => {
+    assert.equal(formatSlopePercent(4.4), '+4%');
+    assert.equal(formatSlopePercent(-3.6), '-4%');
+    assert.equal(formatSlopePercent(0.4), '0%');
+    assert.equal(formatSlopePercent(-0.4), '0%');
+    assert.equal(formatSlopePercent(Number.NaN), '0%');
   });
 } finally {
   await rm(tempDir, { recursive: true, force: true });

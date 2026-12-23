@@ -50,7 +50,7 @@ type Props = {
   onRenderingChange?: (rendering: boolean) => void;
 };
 
-const PRESET_ORDER: HudPreset[] = ['speed', 'minimap'];
+const PRESET_ORDER: HudPreset[] = ['cockpit', 'minimal'];
 const BACKGROUND_ORDER: HudBackground[] = ['black', 'green'];
 
 export default function HudVideoSheet({
@@ -63,7 +63,7 @@ export default function HudVideoSheet({
   const totalSeconds = Math.max(0, scene.totalSeconds);
 
   const [stage, setStage] = useState<Stage>('config');
-  const [preset, setPreset] = useState<HudPreset>('speed');
+  const [preset, setPreset] = useState<HudPreset>('cockpit');
   const [background, setBackground] = useState<HudBackground>('black');
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(HUD_MAX_TRIM_SECONDS);
@@ -369,7 +369,7 @@ export default function HudVideoSheet({
                   Stiker Video HUD
                 </p>
                 <p className="mt-1 text-[11px] text-slate-400">
-                  Overlay HUD tanpa peta • maksimal {HUD_MAX_TRIM_SECONDS} detik
+                  Overlay HUD tanpa kotak • maksimal {HUD_MAX_TRIM_SECONDS} detik
                 </p>
               </div>
               <button
