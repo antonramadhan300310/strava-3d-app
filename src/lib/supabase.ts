@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { ActivityType } from './valhalla';
-import { timestampOf, type LngLatEle } from './polyline';
+import { timestampOf, trackTimesOf, type LngLatEle } from './polyline';
 import { toActivityRecord, type ActivityRecord, type ActivityRow } from './activity';
 import {
   toCuratedRoute,
@@ -113,8 +113,18 @@ async function writeGeometryWithFallback(
   properties?: Record<string, unknown>,
   extension?: WriteExtension,
 ): Promise<void> {
+  // The 4D ordinate is the primary timestamp store, but a strict
+  // `LineStringZ` column drops it. The Feature properties carry a copy so a
+  // JSONB-backed column still feeds the HUD its real pace after a reload.
+  const trackTimes = trackTimesOf(coordinates);
+  const mergedProperties = trackTimes
+    ? { ...(properties ?? {}), track_times: trackTimes }
+    : properties;
+
   const attempts: GeoJsonWrite[] = [];
-  if (properties) attempts.push(toFeature(toLineStringZGeometry(coordinates), properties));
+  if (mergedProperties) {
+    attempts.push(toFeature(toLineStringZGeometry(coordinates), mergedProperties));
+  }
   attempts.push(toLineStringZGeometry(coordinates));
   if (hasTimestamps(coordinates)) attempts.push(toLineStringZGeometry(coordinates, false));
 
@@ -285,7 +295,13 @@ export async function deleteActivity(id: string | number, userId: string): Promi
   if (error) throw new Error(error.message);
 }
 
-/** Rewrites an existing activity's geometry and the metrics derived from it. */
+/**
+ * Rewrites an existing activity's geometry and the metrics derived from it.
+ *
+ * `properties` are the row's existing GeoJSON Feature properties (weather, RPE,
+ * the waypoint copy); passing them keeps them alive on a JSONB-backed column,
+ * because the geometry write replaces the whole Feature.
+ */
 export async function updateActivityTrack(
   id: string | number,
   track: {
@@ -295,6 +311,7 @@ export async function updateActivityTrack(
     coordinates: LngLatEle[];
   },
   userId: string,
+  properties?: Record<string, unknown> | null,
 ): Promise<void> {
   if (!userId) throw new Error('Sesi login tidak ditemukan. Silakan masuk kembali.');
   const supabase = getClient();
@@ -311,6 +328,7 @@ export async function updateActivityTrack(
         .eq('id', id)
         .eq('user_id', userId),
     track.coordinates,
+    properties ?? undefined,
   );
 }
 

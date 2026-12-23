@@ -371,10 +371,18 @@ function cumulativeDistances(coordinates: LngLatEle[]): number[] {
 }
 
 /**
- * Carries the per-fix timestamps from the raw GPS track onto the re-sampled
- * matched shape, keyed by relative distance along the route.
+ * Carries the per-fix timestamps from the raw GPS track onto a re-sampled
+ * geometry (a Valhalla match or the same trace after the DEM pass).
+ *
+ * The mapping is keyed by distance along the track: every target vertex takes
+ * the time interpolated between the two *local* source fixes that surround its
+ * position. That keeps the original pace — a fast descent between fixes A and B
+ * stays fast, a stop between C and D stays slow — instead of spreading the
+ * total duration uniformly from the first to the last point, which would flatten
+ * the whole track to one constant speed. The result is forced non-decreasing so
+ * a backward clock step cannot produce a negative segment.
  */
-function attachTimestamps(snapped: LngLatEle[], source: LngLatEle[]): LngLatEle[] {
+export function attachTimestamps(snapped: LngLatEle[], source: LngLatEle[]): LngLatEle[] {
   const sourceTimes = source.map((coordinate) => timestampOf(coordinate));
   if (sourceTimes.length < 2 || sourceTimes.some((time) => time === null)) return snapped;
 
@@ -384,19 +392,28 @@ function attachTimestamps(snapped: LngLatEle[], source: LngLatEle[]): LngLatEle[
   const snappedTotal = snappedCumulative[snappedCumulative.length - 1];
   if (!(sourceTotal > 0) || !(snappedTotal > 0)) return snapped;
 
+  const times = sourceTimes as number[];
   const timeAtDistance = (distance: number): number => {
-    let index = 1;
-    while (index < sourceCumulative.length - 1 && sourceCumulative[index] < distance) index += 1;
-    const span = sourceCumulative[index] - sourceCumulative[index - 1];
-    const ratio = span > 0 ? (distance - sourceCumulative[index - 1]) / span : 0;
-    const from = sourceTimes[index - 1] as number;
-    const to = sourceTimes[index] as number;
+    let low = 1;
+    let high = sourceCumulative.length - 1;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (sourceCumulative[mid] < distance) low = mid + 1;
+      else high = mid;
+    }
+    const span = sourceCumulative[low] - sourceCumulative[low - 1];
+    const ratio = span > 0 ? (distance - sourceCumulative[low - 1]) / span : 0;
+    const from = times[low - 1];
+    const to = times[low];
     return from + (to - from) * Math.min(Math.max(ratio, 0), 1);
   };
 
+  let previous = -Infinity;
   return snapped.map((point, index) => {
     const distance = (snappedCumulative[index] / snappedTotal) * sourceTotal;
-    return [point[0], point[1], point[2], timeAtDistance(distance)];
+    const time = Math.max(previous, timeAtDistance(distance));
+    previous = time;
+    return [point[0], point[1], point[2], time];
   });
 }
 

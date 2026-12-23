@@ -10,6 +10,20 @@ export function timestampOf(coordinate: readonly number[]): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
+/**
+ * Epoch milliseconds of every fix, or null when the track is not fully timed.
+ *
+ * Used to mirror the fourth geometry ordinate into the GeoJSON Feature
+ * properties (`track_times`): a strict `geometry(LineStringZ, 4326)` column
+ * rejects the fourth dimension, so the M ordinate is dropped when PostGIS
+ * stores the line. The mirrored array keeps the pace signal readable.
+ */
+export function trackTimesOf(coordinates: readonly LngLatEle[]): number[] | null {
+  if (coordinates.length < 2) return null;
+  const times = coordinates.map((coordinate) => timestampOf(coordinate));
+  return times.every((time): time is number => time !== null) ? times : null;
+}
+
 /** Drops any extra dimensions so MapLibre only sees lng/lat/ele. */
 export function toLngLatEle(coordinate: readonly number[]): LngLatEle {
   return [coordinate[0], coordinate[1], Number.isFinite(coordinate[2]) ? coordinate[2] : 0];

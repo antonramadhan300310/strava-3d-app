@@ -159,9 +159,12 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   and "no Doppler", and this is what lets auto-pause notice a restart.
   `GpsFilterResult.instantSpeedKmh` is the unsmoothed value the state machine consumes;
   `speedKmh` is the smoothed one for the HUD.
-  `cleanupRecordedPolyline` collapses a stationary tail (45 s inside a 12 m cluster) and runs
-  an RDP pass at 1.5 m when *Selesai & Simpan* is pressed; corners deviate far more and are
-  kept. `createAutoPauseTracker` is the pure state machine: below 2.5 km/h (bike) or 1.5
+  `cleanupRecordedPolyline` collapses a stationary tail (45 s inside a 12 m cluster whose
+  implied tail speed stays under 3 km/h, so a slow hike is not truncated) and runs an RDP pass
+  at 1.5 m **plus a 4 s time-density floor** when *Selesai & Simpan* is pressed. The floor is
+  what keeps the HUD speed alive: a purely geometric RDP deletes every fix on a straight road,
+  and two vertices ten minutes apart mean one constant speed for the whole clip; corners
+  deviate far more and are always kept. `createAutoPauseTracker` is the pure state machine: below 2.5 km/h (bike) or 1.5
   (run/walk/hike) for 5 s → `paused`, resume needs +1 km/h of hysteresis.
 - `src/lib/recordingClock.ts` — the wall-clock duration model (`recordingStartedAt`,
   `totalPausedMs`, open pause window). `active = now - startedAt - pausedMs`, so a frozen
@@ -648,6 +651,7 @@ npm run test:snap           # Valhalla deviation guard + elevation-only enrichme
 npm run test:route          # hybrid per-segment routing, smart fallback, 3D distance + Naismith (scripts/route-builder.test.mjs)
 npm run test:duration       # pocket-screen elapsed/moving duration (scripts/recording-duration.test.mjs)
 npm run test:flyover        # progressive video HUD stats + smoothed speed (scripts/flyover-stats.test.mjs)
+npm run test:hudspeed       # HUD speedometer on Live Record: cleanup cadence, attachTimestamps pace, time-window smoothing, slope fallback, track_times round-trip (scripts/hud-speed.test.mjs)
 npm run test:mapstyle       # Esri satellite hybrid, MapTiler URLs, cached/offline style, road/hike paint (scripts/map-style.test.mjs)
 npm run test:icons          # launcher PNGs: A present/centred/unclipped, no anydpi bitmap, monochrome parity (scripts/android-icons.test.mjs)
 npm run test:milestones     # adaptive km intervals, polyline interpolation, pop-up spring/fade, safe area (scripts/route-milestones.test.mjs)
