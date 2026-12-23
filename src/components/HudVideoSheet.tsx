@@ -39,10 +39,17 @@ import {
   prepareHudScene,
   renderHudFrame,
   resolveHudVideoDimensions,
+  sampleHudContrastZones,
   type HudBackground,
   type HudPasteVideoStage,
   type HudPreset,
 } from '@/lib/hudVideoExporter';
+import { detectHudHighlights, type HudHighlight } from '@/lib/hudHighlights';
+import {
+  hudContrastActive,
+  recommendHudPreset,
+  type HudContrastZones,
+} from '@/lib/hudLayout';
 import {
   HUD_MAX_TRIM_SECONDS,
   HUD_MIN_TRIM_SECONDS,
@@ -132,6 +139,13 @@ export default function HudVideoSheet({
   const [autoSyncOffset, setAutoSyncOffset] = useState(0);
   const [syncAuto, setSyncAuto] = useState(false);
 
+  // Auto-Magic: the applied moment (chip highlight + pill) and the last
+  // luminance sample of the preview, which never triggers a re-render.
+  const [autoMagicNote, setAutoMagicNote] = useState<string | null>(null);
+  const [autoMagicId, setAutoMagicId] = useState<string | null>(null);
+  const contrastZonesRef = useRef<HudContrastZones | null>(null);
+  const lastContrastSampleRef = useRef(0);
+
   const abortRef = useRef<AbortController | null>(null);
   const blobRef = useRef<Blob | null>(null);
   const previewRef = useRef<HTMLCanvasElement | null>(null);
@@ -179,6 +193,33 @@ export default function HudVideoSheet({
     }
     return null;
   }, [source]);
+
+  // Mode 1 searches only the activity seconds covered by the footage; the
+  // sticker mode scans the whole activity.
+  const highlightBounds = useMemo(() => {
+    if (mode !== 'video' || !source) return null;
+    const minSec = gpsOffset;
+    const maxSec = Math.min(totalSeconds, gpsOffset + source.durationSeconds);
+    return maxSec - minSec >= HUD_MIN_TRIM_SECONDS ? { minSec, maxSec } : null;
+  }, [gpsOffset, mode, source, totalSeconds]);
+
+  const highlightResult = useMemo(
+    () =>
+      detectHudHighlights(scene.stats, {
+        activityType: activity.activityType,
+        waypoints: activity.waypoints,
+        elevation: scene.elevation,
+        windowBounds: highlightBounds,
+      }),
+    [
+      activity.activityType,
+      activity.waypoints,
+      highlightBounds,
+      scene.elevation,
+      scene.stats,
+    ],
+  );
+  const autoMagicDisabled = highlightResult.best === null || (mode === 'video' && !source);
 
   const removeTempFile = useCallback(async () => {
     if (!Capacitor.isNativePlatform()) return;
@@ -268,6 +309,17 @@ export default function HudVideoSheet({
       video.videoHeight || source.height,
     );
 
+    // The canvas holds the bare footage right now, so the 32×32 luminance
+    // sample sees the real sky/road instead of the HUD painted on top of it.
+    const now = Date.now();
+    if (now - lastContrastSampleRef.current >= 400) {
+      const zones = sampleHudContrastZones(canvas);
+      if (zones) {
+        contrastZonesRef.current = zones;
+        lastContrastSampleRef.current = now;
+      }
+    }
+
     const elapsed = resolveHudElapsedSeconds(
       video.currentTime,
       videoTrim.startSec,
@@ -288,6 +340,7 @@ export default function HudVideoSheet({
       width: previewDimensions.width,
       height: previewDimensions.height,
       overlay: true,
+      contrast: contrastZonesRef.current,
     });
   }, [gpsOffset, preset, previewDimensions, scene, source, totalSeconds, videoTrim]);
 
@@ -338,29 +391,37 @@ export default function HudVideoSheet({
     setGpsOffset((current) => Math.min(current, gpsMaxOffset));
   }, [gpsMaxOffset]);
 
+  const clearAutoMagic = useCallback(() => {
+    setAutoMagicNote(null);
+    setAutoMagicId(null);
+  }, []);
+
   const updateStart = useCallback(
     (value: number) => {
+      clearAutoMagic();
       const start = Math.min(Math.max(0, value), startSliderMax);
       const width = Math.max(minWindow, Math.min(trim.durationSeconds, HUD_MAX_TRIM_SECONDS));
       const next = clampHudTrimWindow(start, start + width, totalSeconds);
       setTrimStart(next.startSec);
       setTrimEnd(next.endSec);
     },
-    [minWindow, startSliderMax, totalSeconds, trim.durationSeconds],
+    [clearAutoMagic, minWindow, startSliderMax, totalSeconds, trim.durationSeconds],
   );
 
   const updateEnd = useCallback(
     (value: number) => {
+      clearAutoMagic();
       const end = Math.min(Math.max(minWindow, value), totalSeconds);
       const next = clampHudTrimWindow(trim.startSec, end, totalSeconds);
       setTrimStart(next.startSec);
       setTrimEnd(next.endSec);
     },
-    [minWindow, totalSeconds, trim.startSec],
+    [clearAutoMagic, minWindow, totalSeconds, trim.startSec],
   );
 
   const updateVideoStart = useCallback(
     (value: number) => {
+      clearAutoMagic();
       const start = Math.min(Math.max(0, value), videoStartMax);
       const width = Math.max(
         videoMinWindow,
@@ -370,25 +431,94 @@ export default function HudVideoSheet({
       setVideoTrimStart(next.startSec);
       setVideoTrimEnd(next.endSec);
     },
-    [sourceDuration, videoMinWindow, videoStartMax, videoTrim.durationSeconds],
+    [clearAutoMagic, sourceDuration, videoMinWindow, videoStartMax, videoTrim.durationSeconds],
   );
 
   const updateVideoEnd = useCallback(
     (value: number) => {
+      clearAutoMagic();
       const end = Math.min(Math.max(videoMinWindow, value), sourceDuration);
       const next = clampVideoTrimWindow(videoTrim.startSec, end, sourceDuration);
       setVideoTrimStart(next.startSec);
       setVideoTrimEnd(next.endSec);
     },
-    [sourceDuration, videoMinWindow, videoTrim.startSec],
+    [clearAutoMagic, sourceDuration, videoMinWindow, videoTrim.startSec],
   );
 
   const updateGpsOffset = useCallback(
     (value: number) => {
+      clearAutoMagic();
       setGpsOffset(Math.min(Math.max(0, value), gpsMaxOffset));
       setSyncAuto(false);
     },
-    [gpsMaxOffset],
+    [clearAutoMagic, gpsMaxOffset],
+  );
+
+  /**
+   * Applies one Auto-Magic moment: trim + GPS sync + the recommended preset.
+   * Everything stays a normal state value afterwards, so the sliders, the sync
+   * slider and the preset buttons keep working exactly as before.
+   */
+  const applyHighlight = useCallback(
+    (highlight: HudHighlight) => {
+      const nextPreset = recommendHudPreset(activity.activityType);
+      setPreset(nextPreset);
+
+      if (mode === 'video' && source) {
+        const shift = highlight.startSec - gpsOffset;
+        const rawStart = Math.min(Math.max(0, videoTrim.startSec + shift), videoStartMax);
+        const duration = Math.min(
+          Math.max(videoMinWindow, highlight.endSec - highlight.startSec),
+          HUD_MAX_TRIM_SECONDS,
+        );
+        const nextVideo = clampVideoTrimWindow(
+          rawStart,
+          rawStart + duration,
+          sourceDuration,
+        );
+        setVideoTrimStart(nextVideo.startSec);
+        setVideoTrimEnd(nextVideo.endSec);
+        setGpsOffset(
+          Math.min(
+            Math.max(0, highlight.startSec),
+            Math.max(0, totalSeconds - nextVideo.durationSeconds),
+          ),
+        );
+        setSyncAuto(false);
+      } else {
+        const next = clampHudTrimWindow(highlight.startSec, highlight.endSec, totalSeconds);
+        setTrimStart(next.startSec);
+        setTrimEnd(next.endSec);
+      }
+
+      setAutoMagicId(highlight.id);
+      const detail =
+        mode === 'video' && source
+          ? hudContrastActive(contrastZonesRef.current)
+            ? 'Kontras langit disesuaikan'
+            : 'HUD menyesuaikan footage'
+          : `Preset ${HUD_PRESETS[nextPreset].label}`;
+      setAutoMagicNote(`✨ Auto-Magic: ${highlight.label} • ${detail}`);
+    },
+    [
+      activity.activityType,
+      gpsOffset,
+      mode,
+      source,
+      sourceDuration,
+      totalSeconds,
+      videoMinWindow,
+      videoStartMax,
+      videoTrim.startSec,
+    ],
+  );
+
+  const changeMode = useCallback(
+    (next: SheetMode) => {
+      clearAutoMagic();
+      setMode(next);
+    },
+    [clearAutoMagic],
   );
 
   const pickVideo = useCallback(() => {
@@ -726,7 +856,7 @@ export default function HudVideoSheet({
                 type="button"
                 role="tab"
                 aria-selected={mode === 'video'}
-                onClick={() => setMode('video')}
+                onClick={() => changeMode('video')}
                 className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-bold transition active:scale-[0.98] ${
                   mode === 'video' ? 'bg-[#B9F51E] text-[#0D1112]' : 'text-slate-300'
                 }`}
@@ -738,7 +868,7 @@ export default function HudVideoSheet({
                 type="button"
                 role="tab"
                 aria-selected={mode === 'sticker'}
-                onClick={() => setMode('sticker')}
+                onClick={() => changeMode('sticker')}
                 className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-bold transition active:scale-[0.98] ${
                   mode === 'sticker' ? 'bg-[#B9F51E] text-[#0D1112]' : 'text-slate-300'
                 }`}
@@ -754,6 +884,12 @@ export default function HudVideoSheet({
               </p>
             ) : (
               <div className="flex flex-col gap-3">
+                {autoMagicNote && (
+                  <p className="rounded-full border border-[#B9F51E]/40 bg-[#B9F51E]/10 px-3 py-1.5 text-center text-[10px] font-semibold leading-relaxed text-[#B9F51E]">
+                    {autoMagicNote}
+                  </p>
+                )}
+
                 {isPasteMode ? (
                   <>
                     <input
@@ -839,7 +975,10 @@ export default function HudVideoSheet({
                         <button
                           key={value}
                           type="button"
-                          onClick={() => setPreset(value)}
+                          onClick={() => {
+                            setPreset(value);
+                            clearAutoMagic();
+                          }}
                           aria-pressed={active}
                           className={`rounded-2xl border px-2.5 py-2 text-left transition active:scale-[0.98] ${
                             active
@@ -898,6 +1037,72 @@ export default function HudVideoSheet({
                     </div>
                   </div>
                 )}
+
+                <div className="rounded-2xl border border-[#B9F51E]/30 bg-[#B9F51E]/5 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-[#B9F51E]">
+                      Auto-Magic
+                    </p>
+                    {autoMagicNote && (
+                      <button
+                        type="button"
+                        onClick={clearAutoMagic}
+                        className="rounded-full border border-white/15 px-2 py-0.5 text-[9px] font-bold text-slate-300 active:scale-95"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (highlightResult.best) applyHighlight(highlightResult.best);
+                    }}
+                    disabled={autoMagicDisabled}
+                    className="mt-2 flex w-full items-center justify-center gap-2 rounded-2xl bg-[#B9F51E] py-2.5 text-[12px] font-bold text-[#0D1112] shadow-xl transition active:scale-[0.98] disabled:opacity-50"
+                  >
+                    ✨ Auto-Magic
+                  </button>
+
+                  {highlightResult.highlights.length > 0 ? (
+                    <div className="mt-2 flex gap-1.5 overflow-x-auto pb-0.5">
+                      {highlightResult.highlights.map((highlight) => (
+                        <button
+                          key={highlight.id}
+                          type="button"
+                          onClick={() => applyHighlight(highlight)}
+                          aria-pressed={autoMagicId === highlight.id}
+                          title={highlight.reason}
+                          disabled={autoMagicDisabled}
+                          className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-bold transition active:scale-[0.98] disabled:opacity-50 ${
+                            autoMagicId === highlight.id
+                              ? 'border-[#B9F51E] bg-[#B9F51E] text-[#0D1112]'
+                              : 'border-white/15 bg-[#1E2E16]/60 text-slate-200'
+                          }`}
+                        >
+                          {highlight.label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="mt-2 text-[10px] leading-relaxed text-slate-500">
+                      Belum ada momen menonjol. Trim manual tetap bisa dipakai.
+                    </p>
+                  )}
+
+                  {highlightResult.best && (
+                    <p className="mt-1.5 text-[10px] leading-relaxed text-slate-400">
+                      {highlightResult.best.reason}
+                      {isPasteMode ? ' • dicari di dalam rentang video' : ''}
+                    </p>
+                  )}
+                  {isPasteMode && !source && (
+                    <p className="mt-1 text-[10px] leading-relaxed text-slate-500">
+                      Pilih video dulu agar Auto-Magic menyisir rentang footage.
+                    </p>
+                  )}
+                </div>
 
                 {isPasteMode ? (
                   <>

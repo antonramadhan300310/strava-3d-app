@@ -375,6 +375,28 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   `VideoDecoder` cannot handle falls back to `<video>` + per-frame `seeked` (30 fps, abortable), which
   is always silent. Every `VideoFrame`, `VideoDecoder`, `VideoEncoder` and object URL is released in
   `finally`. OTA-safe: JS/TS only (`mp4box` is bundled in a lazy chunk).
+
+- `src/lib/hudHighlights.ts` + `src/lib/hudLayout.ts` — **Fase 3: Auto-Magic + HUD adaptif**.
+  `detectHudHighlights(stats, options)` scores every candidate clip with a Multi-Signal
+  Excitement Score: `sprint` (max + average speed + acceleration), `climb`
+  (`elevationGainMeters` delta / distance), `waypoint` (crossing a "Tandai Pos" point) and
+  `peak` (highest altitude, skipped when the route is flat). A window whose `speedKmh < 3`
+  share is high is multiplied down (`1 - 1.6 × stoppedShare`), so a red light can never be the
+  best moment. Windows are 15–20 s (`HUD_HIGHLIGHT_TARGET_SECONDS` 18) and always run through
+  `clampHudTrimWindow`, so the 30 s cap holds; `windowBounds` restricts the search to the
+  footage range of Mode 1. The scan is capped at `MAX_SCAN_WINDOWS` (1200) and then refined at
+  1 s around the strongest seeds, so dragging the GPS slider on a 3 h ride stays cheap. It
+  returns `best` plus up to 3 non-overlapping quick picks (`{ id, type, label, reason,
+  startSec, endSec, score }`, labels like `Sprint 36,4 km/j`, `Tanjakan +9%`, `Lewat Pos 2`).
+  `hudLayout.ts` owns the adaptive geometry (`detectHudAspect` portrait/landscape/square,
+  `hudLayoutFor` → `u`, `fontScale`, `margin`, `gaugeRadius`, `gaugeCenterY`, `progressY`), the
+  local-luminance auto-contrast (`hudZoneLuminance`, `resolveHudContrastZones`,
+  `hudContrastShadow`, threshold 0.62, never applied on the green-screen background) and
+  `recommendHudPreset` (cycling/hike → `cockpit`, run/walking → `minimal`). `hudVideoExporter`
+  draws in real canvas pixels from the layout (`withHudZone` adds the sharp halo per corner),
+  and `HudVideoSheet` adds the **✨ Auto-Magic** button + chips above the Trim sliders plus a
+  pill; the manual trim / GPS-sync / preset controls stay untouched and clear the pill when
+  moved. Tests: `npm run test:highlights`.
 - `src/lib/heatmapCache.ts` — splits every track into ~11 m `segmentKey` buckets and sums how
   often each one was ridden into a `weight` property.
 - `src/lib/heatmapRenderer.ts` — paint for the three heatmap layers: charcoal `casing`
@@ -742,6 +764,15 @@ The product/technical documentation lives in `docs/` and is kept in sync with `m
 
 Recently shipped and stable on `main`:
 
+- **Auto-Magic (Smart Highlight + Adaptive HUD) untuk Video HUD Hybrid** —
+  `src/lib/hudHighlights.ts` picks the best 15–20 s moment from speed/acceleration, grade,
+  "Tandai Pos" crossings and altitude peaks while penalising standing still, with
+  `windowBounds` for the synced Mode 1 footage range; `src/lib/hudLayout.ts` gives the
+  exporter aspect-aware geometry (portrait/square/landscape) and a per-corner luminance
+  auto-contrast halo (black only, never chroma green), plus `recommendHudPreset`;
+  `HudVideoSheet` adds the ✨ Auto-Magic button, 2–3 chips and an explanatory pill while the
+  manual Trim / GPS-sync / Preset controls keep working. OTA-safe: JS/TS only. Tests:
+  `npm run test:highlights`.
 - **Push Notification FCM + Pengingat Olahraga Lokal (Fase 2 selesai)** — `pushNotifications.ts`
   registers the device on native, upserts `public.user_push_tokens`, refreshes the bell on a
   foreground push, replays `ota_check`/`url`/`tab` taps through the existing intents, and drops
