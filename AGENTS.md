@@ -319,6 +319,27 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   window. Rename/delete live in `WaypointList` (two-tap delete) and are persisted through
   `updateActivityWaypoints`, which falls back to the GeoJSON properties on a database without
   the column. Tests: `node scripts/hike-waypoints.test.mjs`.
+- `src/lib/hudTimeline.ts` + `src/lib/hudVideoExporter.ts` + `src/components/HudVideoSheet.tsx` —
+  **PRO HUD sticker video (Fase 1)**: a peta-less overlay clip for CapCut/VN/IG. `hudTimeline` is the
+  DOM-free maths: `elapsedToProgress(stats, seconds, fallback)` binary-searches the cumulative
+  `buildFlyoverTrackStats()` table (fallback duration when the track has no timestamps) and
+  `clampHudTrimWindow(start, end, total, max = 30)` keeps `0 ≤ start < end ≤ total`, at least
+  `min(3, total)` s and at most `HUD_MAX_TRIM_SECONDS` (30 s); `formatHudTrimRange` renders
+  `01:10 – 01:40 (30 dtk)`. `hudVideoExporter` reuses the WebCodecs + `mp4-muxer` pipeline
+  (`pickSupportedH264Codec`, `buildEncoderConfig`, chunked `StreamTarget`, `encodeQueueSize >= 3`
+  backpressure, `fastStart`, `mergeStreamParts`) on a 720×1280 @ 30 fps canvas with a solid
+  `#000000` (Blend → Screen) or `#00FF00` (Chroma Key) background — lime accents switch to white on
+  green so they are not keyed out. `prepareHudScene(activity)` is computed once; `renderHudFrame`
+  paints either **Speed / Pace** (big `km/j` for cycling, `/km` otherwise, plus distance, `MM:SS`
+  and elevation) or **Mini-Map & Pos** (vector mini-map with the moving head, elevation profile,
+  four metric cells and a `Pos` pop-up from `waypointOverlayAtProgress`), and the same function
+  drives the `<canvas>` preview in `HudVideoSheet`, so preview and MP4 cannot drift. The sheet
+  (`z-50`, `config → rendering → done/error`) saves through the chunked
+  `Filesystem.writeFile/appendFile` → `saveMediaToGallery` → `Documents/ALLMOVA` → `Share.share`
+  chain and ends with one CapCut/VN tip line per background. Entry point: the **Stiker Video HUD**
+  item in `FlyoverQuickActions`, Pro-gated in `ActivityDetail` with
+  `requirePro('Stiker Video HUD khusus Pro.')`. Tests: `node scripts/hud-video.test.mjs`
+  (not wired into `npm test`, because `package.json` stays untouched for this OTA-only change).
 - `src/lib/heatmapCache.ts` — splits every track into ~11 m `segmentKey` buckets and sums how
   often each one was ridden into a `weight` property.
 - `src/lib/heatmapRenderer.ts` — paint for the three heatmap layers: charcoal `casing`
@@ -601,6 +622,7 @@ npm run test:milestones     # adaptive km intervals, polyline interpolation, pop
 npm run test:notifications  # workout reminder schedule + FCM payload/token helpers (scripts/notification-push.test.mjs)
 npm run test:manifest       # Android 13/14 manifest merge, google-services gating, CI secret injection (scripts/android-manifest.test.mjs)
 node scripts/hike-waypoints.test.mjs  # pos numbering, parse/fallback, flyover overlay timing
+node scripts/hud-video.test.mjs       # elapsed→progress mapping, 30 s trim clamp (run separately)
 npm test                    # all of the above (the waypoint suite is run separately)
 ```
 
@@ -752,6 +774,13 @@ Recently shipped and stable on `main`:
   pill (0.25 s spring, 1.2 s hold, 0.3 s fade, safe-area gated) and `flyoverExporter.ts` paints
   the same pill into the MP4 frames for Feed/Story. OTA-safe: no `android/` or dependency change.
   Tests: `npm run test:milestones`.
+- **PRO HUD sticker video (Fase 1)** — `hudTimeline.ts` (elapsed → progress, strict 30 s trim),
+  `hudVideoExporter.ts` (720×1280 @ 30 fps WebCodecs clip on black `#000000` or green `#00FF00`,
+  presets **Speed / Pace** and **Mini-Map & Pos**, waypoint pop-up) and `HudVideoSheet.tsx` (live
+  canvas preview, background/preset pickers, trim sliders, chunked save + share, CapCut/VN tip).
+  Pro-gated from `FlyoverQuickActions` → `requirePro('Stiker Video HUD khusus Pro.')`. OTA-safe: no
+  `android/`, dependency, `capacitor.config.ts` or `package.json` change. Tests:
+  `node scripts/hud-video.test.mjs`.
 - **Transparent sticker sport icons** — `shareCard.ts` `drawSportIcon` draws all four sports as
   one uniform monoline outline family (64×64 grid, `lineCap`/`lineJoin` round, no filled blocks,
   main stroke 4 / detail 2.6): a cyclist on a two-wheel frame, a forward-leaning runner with three

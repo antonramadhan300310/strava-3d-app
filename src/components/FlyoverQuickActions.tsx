@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Clapperboard,
   Download,
   Layers,
   Loader2,
@@ -33,11 +34,13 @@ type Props = {
   /** Hidden when the activity has no polyline to store offline. */
   showOffline: boolean;
   exportBusy: boolean;
+  hudBusy: boolean;
   offline: OfflineRouteStatus;
   onFollowRoute: () => void;
   onToggleMapStyle: () => void;
   onSnap: () => void;
   onExport: () => void;
+  onHudSticker: () => void;
   onSaveOffline: () => void;
 };
 
@@ -60,17 +63,19 @@ export default function FlyoverQuickActions({
   showSnap,
   showOffline,
   exportBusy,
+  hudBusy,
   offline,
   onFollowRoute,
   onToggleMapStyle,
   onSnap,
   onExport,
+  onHudSticker,
   onSaveOffline,
 }: Props) {
   const [open, setOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
 
-  const busy = exportBusy || offline.downloading;
+  const busy = exportBusy || hudBusy || offline.downloading;
 
   useEffect(() => {
     if (hidden) setOpen(false);
@@ -100,6 +105,11 @@ export default function FlyoverQuickActions({
   const runExport = () => {
     setOpen(false);
     onExport();
+  };
+
+  const runHudSticker = () => {
+    setOpen(false);
+    onHudSticker();
   };
 
   const runSaveOffline = () => {
@@ -167,6 +177,38 @@ export default function FlyoverQuickActions({
                   }`}
                 >
                   {exportBusy ? 'Merender video…' : 'Render 3D Flyover ke MP4'}
+                </span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={runHudSticker}
+              className="flex w-full items-center gap-2.5 rounded-xl px-2 py-2 text-left transition active:scale-[0.99] active:bg-white/10"
+            >
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-fuchsia-500/15 text-fuchsia-300">
+                {hudBusy ? (
+                  <Loader2 size={16} className="animate-spin" />
+                ) : (
+                  <Clapperboard size={16} />
+                )}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1.5 text-[12px] font-bold text-slate-100">
+                  Stiker Video HUD
+                  {!isPro && (
+                    <span className="rounded-full bg-[#B9F51E] px-1.5 py-0.5 text-[8px] font-bold text-[#0D1112]">
+                      PRO
+                    </span>
+                  )}
+                </span>
+                <span
+                  className={`block truncate text-[10px] ${
+                    hudBusy ? 'text-fuchsia-200' : 'text-slate-400'
+                  }`}
+                >
+                  {hudBusy ? 'Merender stiker…' : 'HUD hitam / green screen ≤ 30 dtk'}
                 </span>
               </span>
             </button>
@@ -261,7 +303,11 @@ export default function FlyoverQuickActions({
           role="status"
         >
           <Loader2 size={12} className="animate-spin" />
-          {exportBusy ? 'Merender video…' : `Mengunduh peta ${offline.percent}%`}
+          {hudBusy
+            ? 'Merender stiker…'
+            : exportBusy
+              ? 'Merender video…'
+              : `Mengunduh peta ${offline.percent}%`}
         </span>
       )}
     </div>

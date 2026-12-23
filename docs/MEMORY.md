@@ -127,6 +127,27 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     menampilkan kartu highlight 2,8 detik sekali per putaran (`waypointOverlayAtProgress`).
     Tes: `node scripts/hike-waypoints.test.mjs`. OTA-safe: tanpa perubahan `android/`, dependency,
     atau `package.json`.
+15. **Fase 1 Stiker Video HUD (Hitam Pekat / Green Screen) + trim maksimal 30 detik** —
+    `src/lib/hudTimeline.ts` (murni, tanpa DOM) memetakan `elapsedSeconds → progress` lewat binary
+    search pada tabel kumulatif `buildFlyoverTrackStats()` (fallback `fallbackDurationSeconds` bila
+    rute tanpa timestamp) dan `clampHudTrimWindow()` menjamin `0 ≤ start < end ≤ total`, minimum
+    `min(3, total)` detik, maksimum **`HUD_MAX_TRIM_SECONDS = 30`** detik. `src/lib/hudVideoExporter.ts`
+    memakai ulang pipeline WebCodecs + `mp4-muxer` dari `flyoverExporter.ts` (codec H.264 dipilih
+    `pickSupportedH264Codec`, `buildEncoderConfig`, `StreamTarget` chunked, backpressure
+    `encodeQueueSize ≥ 3`, `fastStart`, `mergeStreamParts`) untuk merender kanvas **720×1280 @ 30 fps**
+    tanpa peta: Preset **Speed / Pace** (angka besar `km/j` untuk sepeda, `/km` untuk lari/jalan/hike,
+    plus jarak, durasi `MM:SS`, elevasi) dan **Mini-Map & Pos** (peta mini vektor + titik bergerak,
+    profil elevasi, sel metrik, pop-up `Pos` dari `waypointOverlayAtProgress`). Latar **Hitam Pekat
+    `#000000`** (Blend → Screen) atau **Green Screen `#00FF00`** (Chroma Key); aksen lime diganti putih
+    di green screen agar tidak ikut ter-key. `src/components/HudVideoSheet.tsx` (`z-50`, stage
+    `config → rendering → done/error`) menampilkan pratinjau `<canvas>` yang memakai renderer yang
+    sama, pilihan latar/preset, slider trim (slider Start menggeser klip, slider Selesai mengubah
+    panjang, tetap ≤ 30 detik), lalu simpan chunked `Filesystem.writeFile/appendFile` →
+    `saveMediaToGallery` → `Documents/ALLMOVA` → `Share.share` (web: `navigator.share`/`<a download>`)
+    dan satu baris tips CapCut/VN sesuai latar. Aksi **Stiker Video HUD** ada di popover
+    `FlyoverQuickActions` dan digerbang Pro lewat `requirePro('Stiker Video HUD khusus Pro.')` di
+    `ActivityDetail`. Tes: `node scripts/hud-video.test.mjs`. OTA-safe: tanpa perubahan `android/`,
+    dependency, `capacitor.config.ts`, atau `package.json`.
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting
 
