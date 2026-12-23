@@ -99,6 +99,13 @@ atlet dengan estimasi daya, serta langganan PRO.
   `zoom 14.2`, bearing look-ahead 450 m yang dihaluskan (`lerpBearing`), dan garis rute yang
   ter-reveal bertahap. Kontrol Play/Pause, scrubber timeline, dan kecepatan putar (1×/2×/5×).
 - **Ekspor video MP4** flyover (khusus PRO) dan **kartu gambar** (poster/sticker) untuk dibagikan.
+- **HUD Video Hybrid** (khusus PRO) dua mode di `HudVideoSheet`:
+  - **Tempel ke Video** — pilih footage dari galeri (maks. trim **30 detik**), HUD *borderless*
+    (Cockpit POV / Minimalist Bottom) ditempel di atas video, **audio asli ikut** (AAC/Opus
+    di-passthrough tanpa re-encode; video senyap bila codec audio tidak didukung). Sinkronisasi GPS
+    otomatis dari waktu rekam video (`mvhd`/`lastModified`) plus slider manual; peringatan ringan
+    untuk video > 1080p.
+  - **Stiker HUD** — klip overlay transparan/hitam/green screen untuk ditempel di CapCut/VN.
 - **Heatmap personal** (khusus PRO): intensitas rute yang sering dilewati (cyan → oranye → merah).
 - **Peta Satelit HD** (MapTiler, khusus PRO) di samping stack peta **OpenMap** bawaan
   (OpenFreeMap + citra Esri + DEM AWS).

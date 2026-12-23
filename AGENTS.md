@@ -344,8 +344,34 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   `Filesystem.writeFile/appendFile` → `saveMediaToGallery` → `Documents/ALLMOVA` → `Share.share`
   chain and ends with one CapCut/VN tip line per background. Entry point: the **Stiker Video HUD**
   item in `FlyoverQuickActions`, Pro-gated in `ActivityDetail` with
-  `requirePro('Stiker Video HUD khusus Pro.')`. Tests: `node scripts/hud-video.test.mjs`
-  (not wired into `npm test`, because `package.json` stays untouched for this OTA-only change).
+  `requirePro('Stiker Video HUD khusus Pro.')`. Tests: `npm run test:hudvideo`.
+- `src/lib/hudVideoSource.ts` + Fase 2 of the same three files — **Tempel ke Video**: the sheet's
+  mode switcher (`Tempel ke Video` / `Stiker HUD`) picks footage from the gallery
+  (`<input type="file" accept="video/*">`, `event.target.value = ''`, one `URL.createObjectURL`
+  revoked on replace/close) and paints the same borderless HUD on top with the source audio copied
+  through. `hudVideoSource` is the lazy `mp4box` demuxer (`import('mp4box')`, so the sticker path
+  never ships it): it feeds `ftyp`/`moov` in 4 MB chunks with `createFile(false)` (media data stays
+  on disk), reads `getTrackSamplesInfo` (offset/size/cts/dts/duration/is_sync), extracts the
+  `avcC`/`hvcC` config record plus the AAC AudioSpecificConfig (or Opus `dOps`) by writing the box
+  into a `DataStream`, and rotates by the `tkhd` matrix. `readSamples` coalesces sample offsets into
+  ≤3 MB `Blob.slice` windows, so a long clip never loads fully into memory.
+  `selectVideoSamplesForWindow` starts decoding at the keyframe before the trim and keeps 0.25 s of
+  look-ahead (B-frames); `selectAudioSamplesForWindow` rebases the kept AAC frames to 0 µs.
+  `probeHudVideoFile` answers duration/display size through a hidden `<video>` element (rotation
+  applied) and the `mvhd` creation date (capped parser run) for the auto-sync. `hudTimeline` adds the
+  pure Fase 2 maths: `computeAutoSyncOffsetSeconds(videoTimestampMs, activityStartMs, duration)`
+  (camera clock → activity second, `0` when outside/invalid), `resolveHudElapsedSeconds(videoSec,
+  trimStartSec, gpsOffsetSec, duration)` (trim + GPS slider shift the telemetry) and
+  `clampVideoTrimWindow` (same 3 s floor / 30 s cap on the footage timeline).
+  `exportHudVideoOverSource` reuses the 720×1280 renderer through `drawHudLayer` (background-free
+  HUD with a soft text shadow via `overlay: true`) on a `resolveHudVideoDimensions` canvas (max side
+  1280, even dimensions, footage aspect kept): demux → `VideoDecoder` → canvas → `VideoEncoder` (30
+  fps) and, when the source track is AAC/Opus, audio is passed through with `muxer.addAudioChunkRaw`
+  + `decoderConfig` (no re-encode) with `fastStart.expectedAudioChunks`; a missing/unsupported audio
+  codec degrades to a silent video and `audioIncluded: false`. Any container/codec the demuxer or
+  `VideoDecoder` cannot handle falls back to `<video>` + per-frame `seeked` (30 fps, abortable), which
+  is always silent. Every `VideoFrame`, `VideoDecoder`, `VideoEncoder` and object URL is released in
+  `finally`. OTA-safe: JS/TS only (`mp4box` is bundled in a lazy chunk).
 - `src/lib/heatmapCache.ts` — splits every track into ~11 m `segmentKey` buckets and sums how
   often each one was ridden into a `weight` property.
 - `src/lib/heatmapRenderer.ts` — paint for the three heatmap layers: charcoal `casing`
@@ -628,7 +654,7 @@ npm run test:milestones     # adaptive km intervals, polyline interpolation, pop
 npm run test:notifications  # workout reminder schedule + FCM payload/token helpers (scripts/notification-push.test.mjs)
 npm run test:manifest       # Android 13/14 manifest merge, google-services gating, CI secret injection (scripts/android-manifest.test.mjs)
 node scripts/hike-waypoints.test.mjs  # pos numbering, parse/fallback, flyover overlay timing
-node scripts/hud-video.test.mjs       # elapsed→progress mapping, 30 s trim clamp (run separately)
+npm run test:hudvideo       # elapsed→progress, 30 s trim clamp, video↔GPS sync, sample windows (scripts/hud-video.test.mjs)
 npm test                    # all of the above (the waypoint suite is run separately)
 ```
 
@@ -780,6 +806,12 @@ Recently shipped and stable on `main`:
   pill (0.25 s spring, 1.2 s hold, 0.3 s fade, safe-area gated) and `flyoverExporter.ts` paints
   the same pill into the MP4 frames for Feed/Story. OTA-safe: no `android/` or dependency change.
   Tests: `npm run test:milestones`.
+- **Tempel ke Video (HUD Fase 2, selesai)** — `hudVideoSource.ts` (lazy `mp4box` demux, `avcC`/ASC
+  extraction, slice-batched samples, keyframe selection), `hudTimeline` (`computeAutoSyncOffsetSeconds`,
+  `resolveHudElapsedSeconds`, `clampVideoTrimWindow`), `exportHudVideoOverSource` (WebCodecs decode +
+  HUD overlay + AAC/Opus passthrough, `<video>`+seek fallback) and the `HudVideoSheet` mode switcher
+  with gallery picker, live canvas preview, 30 s trim and the GPS sync slider. OTA-safe (JS/TS only,
+  `mp4box` is a pure-JS dependency in a lazy chunk). Tests: `npm run test:hudvideo`.
 - **PRO HUD sticker video (Fase 1)** — `hudTimeline.ts` (elapsed → progress, strict 30 s trim),
   `hudVideoExporter.ts` (720×1280 @ 30 fps WebCodecs clip on black `#000000` or green `#00FF00`,
   borderless presets **Cockpit POV** and **Minimalist Bottom**, ALLMOVA lime accents, waypoint
