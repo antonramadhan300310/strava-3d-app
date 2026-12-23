@@ -12,7 +12,13 @@
  */
 
 import { Muxer, StreamTarget } from 'mp4-muxer';
-import { allmovaFontStack, drawAllmovaLogoOnCanvas } from './allmovaBrand';
+import {
+  ALLMOVA_LIME,
+  ALLMOVA_LIME_BRIGHT,
+  ALLMOVA_LIME_DEEP,
+  allmovaFontStack,
+  drawAllmovaLogoOnCanvas,
+} from './allmovaBrand';
 import { watermarkMetrics } from './shareCard';
 import type { ActivityRecord } from './activity';
 import { averageSpeedKmh, formatPace, formatSpeed, paceSecondsPerKm } from './metrics';
@@ -34,9 +40,7 @@ import {
   isFlyoverExportSupported,
   mergeStreamParts,
   pickSupportedH264Codec,
-  roundedRect,
   throwIfAborted,
-  truncateText,
   waitForEncoderQueue,
   type FlyoverExportFps,
   type FlyoverVideo,
@@ -47,6 +51,14 @@ import {
   hudProgressAtTrimOffset,
   type HudTrimWindow,
 } from './hudTimeline';
+import {
+  buildElevationProfile,
+  elevationAtDistance,
+  elevationRatio,
+  formatSlopePercent,
+  slopePercentAt,
+  type ElevationProfile,
+} from './hudMetrics';
 
 export const HUD_VIDEO_WIDTH = 720;
 export const HUD_VIDEO_HEIGHT = 1280;
@@ -56,7 +68,7 @@ export const HUD_VIDEO_BITRATE = 3_500_000;
 const STREAM_CHUNK_BYTES = 1 << 20;
 
 export type HudBackground = 'black' | 'green';
-export type HudPreset = 'speed' | 'minimap';
+export type HudPreset = 'cockpit' | 'minimal';
 
 export type HudBackgroundMeta = {
   label: string;
@@ -86,13 +98,13 @@ export type HudPresetMeta = {
 };
 
 export const HUD_PRESETS: Record<HudPreset, HudPresetMeta> = {
-  speed: {
-    label: 'Speed / Pace',
-    hint: 'Angka besar + jarak, durasi, elevasi',
+  cockpit: {
+    label: 'Cockpit POV',
+    hint: 'Busur speed & elevasi di tepi, tengah kosong',
   },
-  minimap: {
-    label: 'Mini-Map & Pos',
-    hint: 'Peta mini, profil elevasi, pop-up pos',
+  minimal: {
+    label: 'Minimalist Bottom',
+    hint: 'Metrik rapi di bawah, atas & tengah kosong',
   },
 };
 
@@ -108,6 +120,10 @@ export type HudScene = {
   fallbackDurationSeconds: number;
   route: MilestoneRoute | null;
   waypointPins: WaypointPin[];
+  /** Altitude samples for the grade and the elevation gauge. */
+  elevation: ElevationProfile | null;
+  /** Full-scale speed of the left gauge, tuned per sport. */
+  gaugeMaxSpeedKmh: number;
 };
 
 export type HudFrameOptions = {
@@ -152,7 +168,20 @@ export function prepareHudScene(activity: ActivityRecord): HudScene {
     fallbackDurationSeconds,
     route,
     waypointPins: route ? buildWaypointPins(waypoints, route) : [],
+    elevation: buildElevationProfile(route),
+    gaugeMaxSpeedKmh: gaugeMaxSpeedKmh(activity.activityType),
   };
+}
+
+const GAUGE_MAX_SPEED_KMH: Record<ActivityRecord['activityType'], number> = {
+  cycling: 60,
+  run: 22,
+  walking: 10,
+  hike: 8,
+};
+
+function gaugeMaxSpeedKmh(activityType: ActivityRecord['activityType']): number {
+  return GAUGE_MAX_SPEED_KMH[activityType] ?? 40;
 }
 
 function formatHudDate(iso: string): string {
@@ -204,29 +233,40 @@ function formatMovingClock(totalSeconds: number): string {
   return safe >= 3600 ? `${Math.floor(safe / 3600)}:${mmss}` : mmss;
 }
 
-type HudPalette = { accent: string; text: string; muted: string; panel: string; panelBorder: string };
+const HUD_MARGIN = 56;
+/** Untravelled track / route lines. */
+const TRACK_COLOR = 'rgba(255, 255, 255, 0.28)';
+
+type HudPalette = {
+  accent: string;
+  text: string;
+  track: string;
+  /** Chroma green cannot carry lime, so the accents fall back to white. */
+  keySafe: boolean;
+};
 
 function paletteFor(background: HudBackground): HudPalette {
-  // Lime sits too close to chroma green, so the green screen keeps a pure white
-  // accent and lets the dark watermark pill carry the brand.
-  return background === 'green'
-    ? {
-        accent: '#FFFFFF',
-        text: '#FFFFFF',
-        muted: 'rgba(255,255,255,0.82)',
-        panel: 'rgba(0,0,0,0.16)',
-        panelBorder: 'rgba(255,255,255,0.55)',
-      }
-    : {
-        accent: '#B9F51E',
-        text: '#FFFFFF',
-        muted: 'rgba(203,213,225,0.9)',
-        panel: 'rgba(255,255,255,0.06)',
-        panelBorder: 'rgba(255,255,255,0.16)',
-      };
+  if (background === 'green') {
+    return {
+      accent: '#FFFFFF',
+      text: '#FFFFFF',
+      track: TRACK_COLOR,
+      keySafe: true,
+    };
+  }
+  return {
+    accent: ALLMOVA_LIME,
+    text: '#FFFFFF',
+    track: TRACK_COLOR,
+    keySafe: false,
+  };
 }
 
-/** Paints one HUD frame at the 720×1280 design space. */
+function degToRad(degrees: number): number {
+  return (degrees * Math.PI) / 180;
+}
+
+/** Paints one borderless HUD frame at the 720×1280 design space. */
 export function renderHudFrame(
   context: CanvasRenderingContext2D,
   scene: HudScene,
@@ -237,6 +277,7 @@ export function renderHudFrame(
   const progress = clamp(finiteOrNull(options.progress) ?? 0, 0, 1);
   const palette = paletteFor(options.background);
   const snapshot = flyoverStatsAtProgress(scene.stats, progress);
+  const trimDurationMs = Math.max(1, options.trimDurationMs);
 
   context.save();
   context.fillStyle = HUD_BACKGROUNDS[options.background].color;
@@ -247,134 +288,197 @@ export function renderHudFrame(
   context.textBaseline = 'middle';
   context.textAlign = 'left';
 
-  if (options.preset === 'minimap') {
-    drawMiniMapFrame(context, scene, snapshot, palette, progress);
+  if (options.preset === 'minimal') {
+    drawMinimalFrame(context, scene, snapshot, palette, progress, trimDurationMs);
   } else {
-    drawSpeedFrame(context, scene, snapshot, palette, progress);
+    drawCockpitFrame(context, scene, snapshot, palette, progress, trimDurationMs);
   }
-
-  drawProgressBar(context, palette, progress);
-  drawHudWatermark(context, options.background);
-  drawWaypointPopup(
-    context,
-    scene,
-    palette,
-    progress,
-    Math.max(1, options.trimDurationMs),
-  );
 
   context.restore();
 }
 
-/** Large live speed/pace number with three supporting metrics. */
-function drawSpeedFrame(
-  context: CanvasRenderingContext2D,
-  scene: HudScene,
-  snapshot: FlyoverStatsSnapshot,
-  palette: HudPalette,
-  progress: number,
-) {
-  const { accent, text, muted } = palette;
-  const centerX = HUD_VIDEO_WIDTH / 2;
-  const label = scene.usesPace ? 'PACE' : 'KECEPATAN';
-  const unit = scene.usesPace ? '/km' : 'km/j';
-  const value = scene.usesPace
-    ? formatPace(paceSecondsPerKm(snapshot.speedKmh))
-    : formatSpeed(snapshot.speedKmh);
-
-  context.textAlign = 'center';
-
-  context.font = font(26, 800);
-  context.fillStyle = accent;
-  context.fillText(scene.badge, centerX, 232);
-
-  context.font = font(28, 700);
-  context.fillStyle = muted;
-  context.fillText(truncateText(context, scene.title, HUD_VIDEO_WIDTH - 120), centerX, 284);
-
-  context.font = font(26, 700);
-  context.fillStyle = muted;
-  context.fillText(label, centerX, 432);
-
-  context.font = font(196, 800);
-  context.fillStyle = text;
-  context.fillText(value, centerX, 540);
-
-  context.font = font(40, 700);
-  context.fillStyle = accent;
-  context.fillText(unit, centerX, 648);
-
-  drawMetricCells(context, palette, 760, [
-    { label: 'JARAK', value: `${(snapshot.distanceMeters / 1000).toFixed(2)} km` },
-    { label: 'DURASI', value: formatMovingClock(snapshot.elapsedSeconds) },
-    { label: 'ELEVASI', value: `${Math.round(snapshot.elevationGainMeters)} m` },
-  ]);
-
-  context.textAlign = 'center';
-  context.font = font(20, 600);
-  context.fillStyle = muted;
-  context.fillText(`${Math.round(progress * 100)}% perjalanan`, centerX, 962);
+function hudSpeedText(scene: HudScene, speedKmh: number): string {
+  return scene.usesPace ? formatPace(paceSecondsPerKm(speedKmh)) : formatSpeed(speedKmh);
 }
 
-/** Mini-map + elevation profile with the moving head. */
-function drawMiniMapFrame(
-  context: CanvasRenderingContext2D,
-  scene: HudScene,
-  snapshot: FlyoverStatsSnapshot,
-  palette: HudPalette,
-  progress: number,
-) {
-  const { accent, text, muted } = palette;
-  const centerX = HUD_VIDEO_WIDTH / 2;
-
-  context.textAlign = 'center';
-  context.font = font(26, 800);
-  context.fillStyle = accent;
-  context.fillText(scene.badge, centerX, 168);
-
-  context.font = font(30, 700);
-  context.fillStyle = text;
-  context.fillText(truncateText(context, scene.title, HUD_VIDEO_WIDTH - 120), centerX, 216);
-
-  drawMiniMapPanel(context, scene, palette, progress, 72, 268, 576, 400);
-  drawElevationPanel(context, scene, palette, progress, 72, 700, 576, 150);
-
-  drawMetricCells(context, palette, 910, [
-    { label: 'JARAK', value: `${(snapshot.distanceMeters / 1000).toFixed(2)} km` },
-    { label: 'DURASI', value: formatMovingClock(snapshot.elapsedSeconds) },
-    { label: 'ELEVASI', value: `${Math.round(snapshot.elevationGainMeters)} m` },
-    {
-      label: scene.usesPace ? 'PACE' : 'SPEED',
-      value: scene.usesPace
-        ? `${formatPace(paceSecondsPerKm(snapshot.speedKmh))}/km`
-        : `${formatSpeed(snapshot.speedKmh)} km/j`,
-    },
-  ]);
+function hudSpeedUnit(scene: HudScene): string {
+  return scene.usesPace ? '/KM' : 'KM/J';
 }
 
-function drawMiniMapPanel(
+function hudElevationValue(scene: HudScene, progress: number): number | null {
+  const total = scene.elevation?.totalMeters ?? 0;
+  return elevationAtDistance(scene.elevation, clamp(progress, 0, 1) * total);
+}
+
+function drawText(
+  context: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  size: number,
+  color: string,
+  align: CanvasTextAlign = 'left',
+  weight: number = 800,
+) {
+  context.font = font(size, weight);
+  context.fillStyle = color;
+  context.textAlign = align;
+  context.fillText(text, x, y);
+}
+
+/** `value` in white with its unit in the ALLMOVA accent, aligned as a block. */
+function drawValueWithUnit(
+  context: CanvasRenderingContext2D,
+  value: string,
+  unit: string,
+  x: number,
+  y: number,
+  valueSize: number,
+  unitSize: number,
+  palette: HudPalette,
+  align: CanvasTextAlign = 'left',
+) {
+  context.font = font(valueSize, 800);
+  const valueWidth = context.measureText(value).width;
+  context.font = font(unitSize, 700);
+  const unitWidth = unit ? context.measureText(unit).width : 0;
+  const gap = unit ? Math.round(unitSize * 0.32) : 0;
+  const total = valueWidth + gap + unitWidth;
+  const startX = align === 'right' ? x - total : align === 'center' ? x - total / 2 : x;
+
+  context.textAlign = 'left';
+  context.font = font(valueSize, 800);
+  context.fillStyle = palette.text;
+  context.fillText(value, startX, y);
+
+  if (unit) {
+    context.font = font(unitSize, 700);
+    context.fillStyle = palette.accent;
+    context.fillText(unit, startX + valueWidth + gap, y);
+  }
+}
+
+/** `JARAK 8.49 KM` on one line, no card behind it. */
+function drawLabelledStat(
+  context: CanvasRenderingContext2D,
+  label: string,
+  value: string,
+  unit: string,
+  x: number,
+  y: number,
+  palette: HudPalette,
+) {
+  const labelSize = 18;
+  const valueSize = 40;
+  const unitSize = 22;
+
+  context.font = font(labelSize, 700);
+  const labelWidth = context.measureText(label).width;
+  context.font = font(valueSize, 800);
+  const valueWidth = context.measureText(value).width;
+  context.font = font(unitSize, 700);
+  const unitWidth = unit ? context.measureText(unit).width : 0;
+
+  const labelGap = 16;
+  const unitGap = unit ? Math.round(unitSize * 0.32) : 0;
+  const total = labelWidth + labelGap + valueWidth + unitGap + unitWidth;
+  const startX = x - total;
+
+  context.textAlign = 'left';
+  context.font = font(labelSize, 700);
+  context.fillStyle = palette.accent;
+  context.fillText(label, startX, y);
+
+  const valueX = startX + labelWidth + labelGap;
+  context.font = font(valueSize, 800);
+  context.fillStyle = palette.text;
+  context.fillText(value, valueX, y);
+
+  if (unit) {
+    context.font = font(unitSize, 700);
+    context.fillStyle = palette.accent;
+    context.fillText(unit, valueX + valueWidth + unitGap, y);
+  }
+}
+
+/** Accent paint for a gauge: a vertical lime gradient, or white when keyed. */
+function accentPaint(
+  context: CanvasRenderingContext2D,
+  palette: HudPalette,
+  fromY: number,
+  toY: number,
+): string | CanvasGradient {
+  if (palette.keySafe) return palette.accent;
+  const gradient = context.createLinearGradient(0, fromY, 0, toY);
+  gradient.addColorStop(0, ALLMOVA_LIME_BRIGHT);
+  gradient.addColorStop(0.55, ALLMOVA_LIME);
+  gradient.addColorStop(1, ALLMOVA_LIME_DEEP);
+  return gradient;
+}
+
+type ArcSpec = {
+  cx: number;
+  cy: number;
+  radius: number;
+  start: number;
+  end: number;
+  anticlockwise?: boolean;
+};
+
+/** Thin arc track plus the filled portion and a head dot. */
+function drawArcGauge(
+  context: CanvasRenderingContext2D,
+  arc: ArcSpec,
+  ratio: number,
+  palette: HudPalette,
+) {
+  const anticlockwise = arc.anticlockwise ?? false;
+
+  context.save();
+  context.lineCap = 'round';
+  context.lineWidth = 9;
+  context.strokeStyle = palette.track;
+  context.beginPath();
+  context.arc(arc.cx, arc.cy, arc.radius, arc.start, arc.end, anticlockwise);
+  context.stroke();
+
+  const value = clamp(ratio, 0, 1);
+  if (value > 0.004) {
+    const span = arc.end - arc.start;
+    const end = arc.start + span * value;
+    context.strokeStyle = accentPaint(context, palette, arc.cy - arc.radius, arc.cy + arc.radius);
+    context.beginPath();
+    context.arc(arc.cx, arc.cy, arc.radius, arc.start, end, anticlockwise);
+    context.stroke();
+
+    context.beginPath();
+    context.arc(
+      arc.cx + Math.cos(end) * arc.radius,
+      arc.cy + Math.sin(end) * arc.radius,
+      7,
+      0,
+      Math.PI * 2,
+    );
+    context.fillStyle = palette.keySafe ? '#FFFFFF' : ALLMOVA_LIME_BRIGHT;
+    context.fill();
+  }
+  context.restore();
+}
+
+/** Route line on a transparent canvas: no panel, no border. */
+function drawPlainMiniMap(
   context: CanvasRenderingContext2D,
   scene: HudScene,
   palette: HudPalette,
   progress: number,
   x: number,
   y: number,
-  width: number,
-  height: number,
+  size: number,
 ) {
-  context.save();
-  roundedRect(context, x, y, width, height, 32);
-  context.fillStyle = palette.panel;
-  context.fill();
-  context.lineWidth = 2;
-  context.strokeStyle = palette.panelBorder;
-  context.stroke();
-  context.restore();
-
   const route = scene.route;
-  if (!route) return;
+  if (!route || route.coordinates.length < 2) return;
 
-  const pad = 34;
+  const pad = Math.round(size * 0.06);
   let minLng = Infinity;
   let maxLng = -Infinity;
   let minLat = Infinity;
@@ -388,245 +492,319 @@ function drawMiniMapPanel(
 
   const spanLng = Math.max(maxLng - minLng, 1e-9);
   const spanLat = Math.max(maxLat - minLat, 1e-9);
-  const innerWidth = width - pad * 2;
-  const innerHeight = height - pad * 2;
-  const fit = Math.min(innerWidth / spanLng, innerHeight / spanLat);
-  const offsetX = x + pad + (innerWidth - spanLng * fit) / 2;
-  const offsetY = y + pad + (innerHeight - spanLat * fit) / 2;
+  const inner = size - pad * 2;
+  const fit = Math.min(inner / spanLng, inner / spanLat);
+  const offsetX = x + pad + (inner - spanLng * fit) / 2;
+  const offsetY = y + pad + (inner - spanLat * fit) / 2;
   const project = (lng: number, lat: number) => ({
     x: offsetX + (lng - minLng) * fit,
     y: offsetY + (maxLat - lat) * fit,
   });
 
+  const strokeRoute = (upTo: number) => {
+    context.beginPath();
+    let drawn = false;
+    for (let index = 0; index < route.coordinates.length; index += 1) {
+      if (route.cumulative[index] > upTo) break;
+      const point = project(route.coordinates[index][0], route.coordinates[index][1]);
+      if (!drawn) {
+        context.moveTo(point.x, point.y);
+        drawn = true;
+      } else {
+        context.lineTo(point.x, point.y);
+      }
+    }
+    return drawn;
+  };
+
   context.save();
-  context.beginPath();
-  route.coordinates.forEach(([lng, lat], index) => {
-    const point = project(lng, lat);
-    if (index === 0) context.moveTo(point.x, point.y);
-    else context.lineTo(point.x, point.y);
-  });
-  context.lineWidth = 10;
   context.lineJoin = 'round';
   context.lineCap = 'round';
-  context.strokeStyle = 'rgba(13,17,18,0.55)';
-  context.stroke();
-  context.lineWidth = 5;
-  context.strokeStyle = palette.accent;
+
+  context.lineWidth = Math.max(3, Math.round(size * 0.022));
+  context.strokeStyle = palette.track;
+  strokeRoute(route.totalMeters);
   context.stroke();
 
+  const target = clamp(progress, 0, 1) * route.totalMeters;
   const head = hudRoutePointAtProgress(route, progress);
+  context.lineWidth = Math.max(3, Math.round(size * 0.022));
+  context.strokeStyle = palette.accent;
+  const drawn = strokeRoute(target);
   if (head) {
     const point = project(head.lng, head.lat);
+    if (drawn) context.lineTo(point.x, point.y);
+    else context.moveTo(point.x, point.y);
+    context.stroke();
+
     context.beginPath();
-    context.arc(point.x, point.y, 17, 0, Math.PI * 2);
-    context.fillStyle = 'rgba(255,255,255,0.32)';
-    context.fill();
-    context.beginPath();
-    context.arc(point.x, point.y, 10, 0, Math.PI * 2);
+    context.arc(point.x, point.y, Math.max(6, size * 0.034), 0, Math.PI * 2);
     context.fillStyle = '#FFFFFF';
     context.fill();
-    context.lineWidth = 4;
+    context.lineWidth = Math.max(2, size * 0.014);
     context.strokeStyle = palette.accent;
     context.stroke();
   }
   context.restore();
 }
 
-function drawElevationPanel(
-  context: CanvasRenderingContext2D,
-  scene: HudScene,
-  palette: HudPalette,
-  progress: number,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-) {
-  context.save();
-  roundedRect(context, x, y, width, height, 24);
-  context.fillStyle = palette.panel;
-  context.fill();
-  context.lineWidth = 2;
-  context.strokeStyle = palette.panelBorder;
-  context.stroke();
-  context.restore();
-
-  const route = scene.route;
-  if (!route) return;
-
-  const elevations = route.coordinates
-    .map((point) => point[2])
-    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
-  if (elevations.length < 2) return;
-
-  const pad = 22;
-  const min = Math.min(...elevations);
-  const max = Math.max(...elevations);
-  const span = Math.max(max - min, 1);
-  const innerWidth = width - pad * 2;
-  const innerHeight = height - pad * 2;
-  const stepX = innerWidth / (elevations.length - 1);
-
-  context.save();
-  context.beginPath();
-  elevations.forEach((value, index) => {
-    const pointX = x + pad + index * stepX;
-    const pointY = y + pad + innerHeight - ((value - min) / span) * innerHeight;
-    if (index === 0) context.moveTo(pointX, pointY);
-    else context.lineTo(pointX, pointY);
-  });
-  context.lineWidth = 4;
-  context.lineJoin = 'round';
-  context.strokeStyle = palette.accent;
-  context.stroke();
-
-  const headIndex = Math.round(clamp(progress, 0, 1) * (elevations.length - 1));
-  const headX = x + pad + headIndex * stepX;
-  const headY = y + pad + innerHeight - ((elevations[headIndex] - min) / span) * innerHeight;
-  context.beginPath();
-  context.arc(headX, headY, 8, 0, Math.PI * 2);
-  context.fillStyle = '#FFFFFF';
-  context.fill();
-  context.restore();
-}
-
-function drawMetricCells(
-  context: CanvasRenderingContext2D,
-  palette: HudPalette,
-  top: number,
-  cells: Array<{ label: string; value: string }>,
-) {
-  const cardX = 48;
-  const cardWidth = HUD_VIDEO_WIDTH - cardX * 2;
-  const cardHeight = 128;
-
-  context.save();
-  roundedRect(context, cardX, top, cardWidth, cardHeight, 28);
-  context.fillStyle = palette.panel;
-  context.fill();
-  context.lineWidth = 2;
-  context.strokeStyle = palette.panelBorder;
-  context.stroke();
-  context.restore();
-
-  const cellWidth = cardWidth / cells.length;
-  cells.forEach((cell, index) => {
-    const centerX = cardX + cellWidth * index + cellWidth / 2;
-    context.textAlign = 'center';
-
-    context.font = font(20, 600);
-    context.fillStyle = palette.muted;
-    context.fillText(cell.label, centerX, top + 42);
-
-    context.font = font(32, 800);
-    context.fillStyle = palette.text;
-    context.fillText(truncateText(context, cell.value, cellWidth - 16), centerX, top + 88);
-
-    if (index > 0) {
-      context.beginPath();
-      context.moveTo(cardX + cellWidth * index, top + 30);
-      context.lineTo(cardX + cellWidth * index, top + cardHeight - 30);
-      context.lineWidth = 2;
-      context.strokeStyle = palette.panelBorder;
-      context.stroke();
-    }
-  });
-}
-
-function drawProgressBar(
-  context: CanvasRenderingContext2D,
-  palette: HudPalette,
-  progress: number,
-) {
-  const barX = 72;
-  const barY = 1150;
-  const barWidth = HUD_VIDEO_WIDTH - barX * 2;
-  const barHeight = 14;
-
-  context.save();
-  roundedRect(context, barX, barY, barWidth, barHeight, barHeight / 2);
-  context.fillStyle = palette.panel;
-  context.fill();
-
-  const fillWidth = Math.max(barHeight, barWidth * clamp(progress, 0, 1));
-  roundedRect(context, barX, barY, fillWidth, barHeight, barHeight / 2);
-  context.fillStyle = palette.accent;
-  context.fill();
-  context.restore();
-}
-
-/** Slim ALLMOVA lockup on a dark pill so it survives the chroma key. */
-function drawHudWatermark(context: CanvasRenderingContext2D, background: HudBackground) {
-  const { logoWidth, logoHeight, scale, margin } = watermarkMetrics(HUD_VIDEO_WIDTH);
-  const logoX = HUD_VIDEO_WIDTH - logoWidth - margin;
-  const logoY = HUD_VIDEO_HEIGHT - logoHeight - 74;
-  const padX = Math.round(logoHeight * 0.42);
-  const padY = Math.round(logoHeight * 0.28);
-
-  context.save();
-  roundedRect(
-    context,
-    logoX - padX,
-    logoY - padY,
-    logoWidth + padX * 2,
-    logoHeight + padY * 2,
-    (logoHeight + padY * 2) / 2,
-  );
-  context.fillStyle = 'rgba(12, 14, 18, 0.82)';
-  context.fill();
-  context.lineWidth = Math.max(1, Math.round(scale * 1.5));
-  context.strokeStyle = background === 'green' ? 'rgba(255,255,255,0.5)' : 'rgba(255,255,255,0.14)';
-  context.stroke();
-  context.restore();
-
-  drawAllmovaLogoOnCanvas(context, logoX, logoY, scale, {
-    variant: 'compact',
-    opacity: 0.96,
-  });
-}
-
-function drawWaypointPopup(
+/** Waypoint / Pos indicator as plain text, never a pill. */
+function drawWaypointTag(
   context: CanvasRenderingContext2D,
   scene: HudScene,
   palette: HudPalette,
   progress: number,
   trimDurationMs: number,
+  x: number,
+  y: number,
+  align: CanvasTextAlign,
 ) {
   if (scene.waypointPins.length === 0) return;
   const active = waypointOverlayAtProgress(scene.waypointPins, progress, trimDurationMs);
   if (!active) return;
 
-  const pillHeight = 66;
-  const pillWidth = Math.max(220, measureWaypointLabel(context, active.waypoint.name) + 56);
-  const centerX = HUD_VIDEO_WIDTH / 2;
-  const pillY = 1060 - active.frame.offsetY;
+  const label = active.waypoint.name.toUpperCase();
+  const baseline = y - active.frame.offsetY;
 
   context.save();
   context.globalAlpha = clamp(active.frame.opacity, 0, 1);
-  roundedRect(context, centerX - pillWidth / 2, pillY, pillWidth, pillHeight, pillHeight / 2);
-  context.fillStyle = 'rgba(12, 14, 18, 0.88)';
-  context.fill();
-  context.lineWidth = 2.5;
-  context.strokeStyle = palette.accent;
-  context.stroke();
+  context.font = font(24, 800);
+  const textWidth = context.measureText(label).width;
+  const dotGap = 18;
+  const total = textWidth + dotGap;
+  const startX = align === 'right' ? x - total : align === 'center' ? x - total / 2 : x;
 
-  context.textAlign = 'center';
-  context.font = font(26, 800);
+  context.beginPath();
+  context.arc(startX + 5, baseline, 5, 0, Math.PI * 2);
+  context.fillStyle = palette.accent;
+  context.fill();
+
+  context.textAlign = 'left';
   context.fillStyle = '#FFFFFF';
-  context.fillText(
-    truncateText(context, active.waypoint.name, pillWidth - 40),
-    centerX,
-    pillY + pillHeight / 2,
-  );
+  context.fillText(label, startX + dotGap, baseline);
   context.restore();
 }
 
-function measureWaypointLabel(context: CanvasRenderingContext2D, label: string): number {
-  const previous = context.font;
-  context.font = font(26, 800);
-  const width = context.measureText(label).width;
-  context.font = previous;
-  return width;
+/** Slim ALLMOVA lockup floating on the footage — no dark pill, no border. */
+function drawHudWatermark(
+  context: CanvasRenderingContext2D,
+  palette: HudPalette,
+  x: number,
+  y: number,
+) {
+  const { scale } = watermarkMetrics(HUD_VIDEO_WIDTH);
+  drawAllmovaLogoOnCanvas(context, x, y, scale * 1.15, {
+    variant: 'compact',
+    opacity: 0.92,
+    markColor: palette.keySafe ? '#FFFFFF' : undefined,
+  });
+}
+
+/** Slim route progress line pinned to the bottom edge. */
+function drawBottomProgress(
+  context: CanvasRenderingContext2D,
+  palette: HudPalette,
+  progress: number,
+) {
+  const y = HUD_VIDEO_HEIGHT - 18;
+  const x0 = HUD_MARGIN;
+  const x1 = HUD_VIDEO_WIDTH - HUD_MARGIN;
+
+  context.save();
+  context.lineCap = 'round';
+  context.lineWidth = 5;
+  context.strokeStyle = palette.track;
+  context.beginPath();
+  context.moveTo(x0, y);
+  context.lineTo(x1, y);
+  context.stroke();
+
+  const width = (x1 - x0) * clamp(progress, 0, 1);
+  if (width > 1) {
+    context.strokeStyle = palette.accent;
+    context.beginPath();
+    context.moveTo(x0, y);
+    context.lineTo(x0 + width, y);
+    context.stroke();
+  }
+  context.restore();
+}
+
+/**
+ * Cockpit POV: stats hug the four edges, the middle 60–70% stays empty so the
+ * rider's own POV footage shows through.
+ */
+function drawCockpitFrame(
+  context: CanvasRenderingContext2D,
+  scene: HudScene,
+  snapshot: FlyoverStatsSnapshot,
+  palette: HudPalette,
+  progress: number,
+  trimDurationMs: number,
+) {
+  const right = HUD_VIDEO_WIDTH - HUD_MARGIN;
+  const travelled = progress * (scene.elevation?.totalMeters ?? 0);
+  const currentElevation = hudElevationValue(scene, progress);
+  const grade = slopePercentAt(scene.elevation, travelled);
+  const speedRatio = snapshot.speedKmh / Math.max(1, scene.gaugeMaxSpeedKmh);
+  const elevationGauge = elevationRatio(scene.elevation, travelled);
+
+  drawText(context, 'SLOPE', HUD_MARGIN, 84, 20, palette.accent);
+  drawText(context, formatSlopePercent(grade), HUD_MARGIN, 134, 48, palette.text);
+
+  drawText(context, 'ELEV GAIN', right, 84, 20, palette.accent, 'right');
+  drawValueWithUnit(
+    context,
+    `+${Math.round(snapshot.elevationGainMeters)}`,
+    'M',
+    right,
+    134,
+    48,
+    24,
+    palette,
+    'right',
+  );
+
+  drawArcGauge(
+    context,
+    { cx: 0, cy: 650, radius: 310, start: degToRad(58), end: degToRad(-58), anticlockwise: true },
+    speedRatio,
+    palette,
+  );
+  drawText(context, scene.usesPace ? 'PACE' : 'SPEED', 168, 566, 20, palette.accent, 'center');
+  drawText(context, hudSpeedText(scene, snapshot.speedKmh), 168, 642, 76, palette.text, 'center');
+  drawText(context, hudSpeedUnit(scene), 168, 706, 26, palette.accent, 'center');
+
+  drawArcGauge(
+    context,
+    {
+      cx: HUD_VIDEO_WIDTH,
+      cy: 650,
+      radius: 310,
+      start: degToRad(238),
+      end: degToRad(122),
+      anticlockwise: true,
+    },
+    elevationGauge,
+    palette,
+  );
+  drawText(context, 'ELEV', HUD_VIDEO_WIDTH - 168, 566, 20, palette.accent, 'center');
+  drawText(
+    context,
+    currentElevation === null ? '--' : String(Math.round(currentElevation)),
+    HUD_VIDEO_WIDTH - 168,
+    642,
+    76,
+    palette.text,
+    'center',
+  );
+  drawText(context, 'M', HUD_VIDEO_WIDTH - 168, 706, 26, palette.accent, 'center');
+
+  drawPlainMiniMap(context, scene, palette, progress, right - 210, 860, 210);
+  drawLabelledStat(
+    context,
+    'JARAK',
+    (snapshot.distanceMeters / 1000).toFixed(2),
+    'KM',
+    right,
+    1122,
+    palette,
+  );
+  drawLabelledStat(
+    context,
+    'DURASI',
+    formatMovingClock(snapshot.elapsedSeconds),
+    '',
+    right,
+    1176,
+    palette,
+  );
+
+  drawWaypointTag(context, scene, palette, progress, trimDurationMs, HUD_MARGIN, 1124, 'left');
+  drawHudWatermark(context, palette, HUD_MARGIN, 1160);
+  drawBottomProgress(context, palette, progress);
+}
+
+/**
+ * Minimalist Bottom: the top half is untouched, every metric sits in one
+ * borderless band above the safe-area edge.
+ */
+function drawMinimalFrame(
+  context: CanvasRenderingContext2D,
+  scene: HudScene,
+  snapshot: FlyoverStatsSnapshot,
+  palette: HudPalette,
+  progress: number,
+  trimDurationMs: number,
+) {
+  const currentElevation = hudElevationValue(scene, progress);
+
+  drawPlainMiniMap(context, scene, palette, progress, HUD_MARGIN, 1016, 170);
+
+  const col1 = 276;
+  const col2 = 486;
+  drawMinimalCell(
+    context,
+    col1,
+    1032,
+    scene.usesPace ? 'PACE' : 'SPEED',
+    hudSpeedText(scene, snapshot.speedKmh),
+    hudSpeedUnit(scene),
+    palette,
+  );
+  drawMinimalCell(
+    context,
+    col2,
+    1032,
+    'ELEVASI',
+    currentElevation === null ? '--' : String(Math.round(currentElevation)),
+    'M',
+    palette,
+  );
+  drawMinimalCell(
+    context,
+    col1,
+    1126,
+    'JARAK',
+    (snapshot.distanceMeters / 1000).toFixed(2),
+    'KM',
+    palette,
+  );
+  drawMinimalCell(
+    context,
+    col2,
+    1126,
+    'DURASI',
+    formatMovingClock(snapshot.elapsedSeconds),
+    '',
+    palette,
+  );
+
+  drawWaypointTag(
+    context,
+    scene,
+    palette,
+    progress,
+    trimDurationMs,
+    HUD_VIDEO_WIDTH / 2,
+    966,
+    'center',
+  );
+  drawHudWatermark(context, palette, HUD_VIDEO_WIDTH - HUD_MARGIN - 150, 1208);
+  drawBottomProgress(context, palette, progress);
+}
+
+function drawMinimalCell(
+  context: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  label: string,
+  value: string,
+  unit: string,
+  palette: HudPalette,
+) {
+  drawText(context, label, x, y, 18, palette.accent);
+  drawValueWithUnit(context, value, unit, x, y + 42, 38, 20, palette, 'left');
 }
 
 export type ExportHudVideoOptions = {

@@ -330,10 +330,16 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   backpressure, `fastStart`, `mergeStreamParts`) on a 720×1280 @ 30 fps canvas with a solid
   `#000000` (Blend → Screen) or `#00FF00` (Chroma Key) background — lime accents switch to white on
   green so they are not keyed out. `prepareHudScene(activity)` is computed once; `renderHudFrame`
-  paints either **Speed / Pace** (big `km/j` for cycling, `/km` otherwise, plus distance, `MM:SS`
-  and elevation) or **Mini-Map & Pos** (vector mini-map with the moving head, elevation profile,
-  four metric cells and a `Pos` pop-up from `waypointOverlayAtProgress`), and the same function
-  drives the `<canvas>` preview in `HudVideoSheet`, so preview and MP4 cannot drift. The sheet
+  paints a **borderless** layout — no card, pill, panel or border behind any number:
+  **Cockpit POV** (SLOPE top-left, ELEV GAIN top-right, a speed/pace arc gauge hugging the left
+  edge and an elevation arc gauge on the right, a plain mini-map + JARAK/DURASI bottom-right,
+  ALLMOVA watermark + `Pos` tag bottom-left, the middle 60–70 % empty) or **Minimalist Bottom**
+  (top half empty, four metrics in one bottom band with the mini-map and watermark). The palette is
+  white numbers + ALLMOVA lime labels/gauges/progress on `rgba(255,255,255,0.28)` tracks; on the
+  green screen the accents fall back to white so chroma key cannot remove them. `src/lib/hudMetrics.ts`
+  owns the DOM-free grade (`slopePercentAt`, least-squares over ±150 m), altitude and gauge-ratio
+  maths, and the same `renderHudFrame` drives the `<canvas>` preview in `HudVideoSheet`, so preview
+  and MP4 cannot drift. The sheet
   (`z-50`, `config → rendering → done/error`) saves through the chunked
   `Filesystem.writeFile/appendFile` → `saveMediaToGallery` → `Documents/ALLMOVA` → `Share.share`
   chain and ends with one CapCut/VN tip line per background. Entry point: the **Stiker Video HUD**
@@ -776,8 +782,9 @@ Recently shipped and stable on `main`:
   Tests: `npm run test:milestones`.
 - **PRO HUD sticker video (Fase 1)** — `hudTimeline.ts` (elapsed → progress, strict 30 s trim),
   `hudVideoExporter.ts` (720×1280 @ 30 fps WebCodecs clip on black `#000000` or green `#00FF00`,
-  presets **Speed / Pace** and **Mini-Map & Pos**, waypoint pop-up) and `HudVideoSheet.tsx` (live
-  canvas preview, background/preset pickers, trim sliders, chunked save + share, CapCut/VN tip).
+  borderless presets **Cockpit POV** and **Minimalist Bottom**, ALLMOVA lime accents, waypoint
+  text tag) and `HudVideoSheet.tsx` (live canvas preview, background/preset pickers, trim sliders,
+  chunked save + share, CapCut/VN tip).
   Pro-gated from `FlyoverQuickActions` → `requirePro('Stiker Video HUD khusus Pro.')`. OTA-safe: no
   `android/`, dependency, `capacitor.config.ts` or `package.json` change. Tests:
   `node scripts/hud-video.test.mjs`.
