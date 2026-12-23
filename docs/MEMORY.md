@@ -163,6 +163,29 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     `HudVideoSheet` memakai nama preset baru dan preview `<canvas>` tetap memakai `renderHudFrame`
     yang sama. OTA-safe: tanpa perubahan `android/`, dependency, `capacitor.config.ts`, atau
     `package.json`. Tes: `node scripts/hud-video.test.mjs`.
+17. **Fase 2 Tempel ke Video (HUD di atas footage pengguna + audio asli)** —
+    Tab **Tempel ke Video** / **Stiker HUD** di `HudVideoSheet`. Video dipilih dari galeri
+    (`<input type="file" accept="video/*">`, `event.target.value = ''`, satu `URL.createObjectURL`
+    yang di-revoke saat ganti/tutup). `src/lib/hudVideoSource.ts` (baru) memuat **`mp4box`** secara
+    lazy (`import('mp4box')`, tidak ikut jalur stiker), memberi makan `ftyp`/`moov` 4 MB per chunk
+    dengan `createFile(false)` sehingga data media tetap di disk, membaca `getTrackSamplesInfo`,
+    mengekstrak record `avcC`/`hvcC` + AudioSpecificConfig AAC (atau `dOps` Opus) lewat `DataStream`,
+    dan mengambil rotasi dari matriks `tkhd`. `readSamples` menggabungkan offset sampel menjadi
+    jendela `Blob.slice` ≤ 3 MB; `selectVideoSamplesForWindow` mulai dari keyframe sebelum trim
+    (+0,25 s look-ahead untuk B-frame) dan `selectAudioSamplesForWindow` menggeser timestamp audio
+    ke 0. `hudTimeline` menambah `computeAutoSyncOffsetSeconds` (jam kamera → detik aktivitas, `0`
+    bila di luar rentang/metadata invalid), `resolveHudElapsedSeconds` (trim + slider GPS menggeser
+    telemetri) dan `clampVideoTrimWindow` (lantai 3 detik, plafon 30 detik). `exportHudVideoOverSource`
+    memakai ulang renderer borderless lewat `drawHudLayer` (canvas ≤ 1280 px, dimensi genap, rasio
+    footage dipertahankan, shadow halus `overlay: true`): demux → `VideoDecoder` → kanvas → HUD →
+    `VideoEncoder` 30 fps, dan audio AAC/Opus disalin apa adanya via `muxer.addAudioChunkRaw` +
+    `decoderConfig` dengan `fastStart.expectedAudioChunks`; audio tak didukung → video senyap +
+    `audioIncluded: false`. Container/codec yang tidak bisa di-demux/decoder jatuh ke fallback
+    `<video>` + seek per frame (selalu senyap, tetap abortable). Semua `VideoFrame`/decoder/encoder/
+    object URL dilepas di `finally`. UI menampilkan peringatan >1080p/berkas besar, preview
+    `<canvas>` live (video asli + HUD, ikut slider), trim 30 detik, dan slider **Cocokkan posisi
+    waktu di aktivitas** dengan badge **Auto-sync**. Tes: `npm run test:hudvideo` (kini masuk
+    `npm test`). OTA-safe: JS/TS saja + dependency pure-JS `mp4box` di chunk lazy.
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting
 

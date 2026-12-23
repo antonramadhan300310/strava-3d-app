@@ -66,6 +66,7 @@ await transpile('recordingDuration');
 await transpile('flyoverStats');
 await transpile('hudTimeline');
 await transpile('hudMetrics');
+await transpile('hudVideoSource');
 
 const results = [];
 async function check(name, fn) {
@@ -86,11 +87,19 @@ try {
     HUD_MAX_TRIM_SECONDS,
     HUD_MIN_TRIM_SECONDS,
     clampHudTrimWindow,
+    clampVideoTrimWindow,
+    computeAutoSyncOffsetSeconds,
     elapsedToProgress,
     formatHudClock,
     formatHudTrimRange,
     hudProgressAtTrimOffset,
+    resolveHudElapsedSeconds,
   } = await import(pathToFileURL(path.join(tempDir, 'hudTimeline.mjs')).href);
+  const {
+    buildAacAudioSpecificConfig,
+    selectAudioSamplesForWindow,
+    selectVideoSamplesForWindow,
+  } = await import(pathToFileURL(path.join(tempDir, 'hudVideoSource.mjs')).href);
   const {
     buildElevationProfile,
     elevationAtDistance,
@@ -247,6 +256,168 @@ try {
   await check('formatHudTrimRange: 01:10 – 01:40 (30 dtk)', () => {
     const window = clampHudTrimWindow(70, 100, 600);
     assert.equal(formatHudTrimRange(window), '01:10 – 01:40 (30 dtk)');
+  });
+
+  // ---- Fase 2: Tempel ke Video -------------------------------------------
+
+  const activityStart = 1_700_000_000_000;
+
+  await check('computeAutoSyncOffsetSeconds: camera time inside the activity', () => {
+    // Camera started 90 s after the activity → footage covers activity 01:30.
+    assert.equal(computeAutoSyncOffsetSeconds(activityStart + 90_000, activityStart, 600), 90);
+    // Sub-second camera clocks keep their decimals.
+    const offset = computeAutoSyncOffsetSeconds(activityStart + 12_500, activityStart, 600);
+    assert.ok(Math.abs(offset - 12.5) < 1e-9);
+  });
+
+  await check('computeAutoSyncOffsetSeconds: outside the activity → 0', () => {
+    // Filmed before the activity started.
+    assert.equal(computeAutoSyncOffsetSeconds(activityStart - 5_000, activityStart, 600), 0);
+    // Filmed after the activity ended.
+    assert.equal(computeAutoSyncOffsetSeconds(activityStart + 900_000, activityStart, 600), 0);
+    // Exactly at the end is outside too.
+    assert.equal(computeAutoSyncOffsetSeconds(activityStart + 600_000, activityStart, 600), 0);
+    // Exactly at the start is a valid 0.
+    assert.equal(computeAutoSyncOffsetSeconds(activityStart, activityStart, 600), 0);
+  });
+
+  await check('computeAutoSyncOffsetSeconds: invalid metadata → 0', () => {
+    assert.equal(computeAutoSyncOffsetSeconds(Number.NaN, activityStart, 600), 0);
+    assert.equal(computeAutoSyncOffsetSeconds(activityStart + 90_000, Number.NaN, 600), 0);
+    assert.equal(computeAutoSyncOffsetSeconds(activityStart + 90_000, activityStart, 0), 0);
+    assert.equal(computeAutoSyncOffsetSeconds(0, 0, 600), 0);
+    assert.equal(
+      computeAutoSyncOffsetSeconds(Infinity, activityStart, 600),
+      0,
+    );
+  });
+
+  await check('resolveHudElapsedSeconds: trim shifts the telemetry', () => {
+    // Footage trimmed to start at 00:15, GPS aligned to activity 01:30:
+    // the first kept frame shows activity 01:30, ten seconds later 01:40.
+    assert.equal(resolveHudElapsedSeconds(15, 15, 90, 600), 90);
+    assert.equal(resolveHudElapsedSeconds(25, 15, 90, 600), 100);
+    // Panning the GPS slider shifts every frame by the same amount.
+    assert.equal(resolveHudElapsedSeconds(15, 15, 120, 600), 120);
+  });
+
+  await check('resolveHudElapsedSeconds: clamps to the activity', () => {
+    assert.equal(resolveHudElapsedSeconds(5, 15, 90, 600), 80);
+    assert.equal(resolveHudElapsedSeconds(10_000, 15, 90, 600), 600);
+    assert.equal(resolveHudElapsedSeconds(0, 0, 0, 600), 0);
+    // Without a duration the result never goes negative and never NaNs.
+    assert.equal(resolveHudElapsedSeconds(5, 15, 0, 0), 0);
+    assert.equal(resolveHudElapsedSeconds(Number.NaN, 15, 90, 600), 75);
+  });
+
+  await check('resolveHudElapsedSeconds: feeds the route progress', () => {
+    const elapsed = resolveHudElapsedSeconds(20, 10, 40, 100);
+    assert.equal(elapsed, 50);
+    assert.ok(Math.abs(elapsedToProgress(timedStats, elapsed) - 0.5) < 1e-9);
+  });
+
+  await check('clampVideoTrimWindow: keeps a valid window untouched', () => {
+    assert.deepEqual(clampVideoTrimWindow(2, 20, 60), {
+      startSec: 2,
+      endSec: 20,
+      durationSeconds: 18,
+    });
+  });
+
+  await check('clampVideoTrimWindow: hard 30 s maximum', () => {
+    const window = clampVideoTrimWindow(0, 90, 300);
+    assert.equal(window.durationSeconds, HUD_MAX_TRIM_SECONDS);
+    assert.equal(window.endSec, 30);
+  });
+
+  await check('clampVideoTrimWindow: minimum 3 s floor', () => {
+    const window = clampVideoTrimWindow(10, 11, 60);
+    assert.equal(window.startSec, 10);
+    assert.equal(window.endSec, 13);
+    assert.equal(window.durationSeconds, HUD_MIN_TRIM_SECONDS);
+  });
+
+  await check('clampVideoTrimWindow: short footage keeps its full length', () => {
+    const window = clampVideoTrimWindow(0, 999, 2);
+    assert.deepEqual(window, { startSec: 0, endSec: 2, durationSeconds: 2 });
+  });
+
+  await check('clampVideoTrimWindow: end past the footage is pulled back', () => {
+    const window = clampVideoTrimWindow(58, 90, 60);
+    assert.equal(window.endSec, 60);
+    assert.equal(window.startSec, 57);
+    assert.equal(window.durationSeconds, HUD_MIN_TRIM_SECONDS);
+  });
+
+  await check('clampVideoTrimWindow: inverted and invalid input', () => {
+    assert.deepEqual(clampVideoTrimWindow(20, 10, 60), {
+      startSec: 10,
+      endSec: 20,
+      durationSeconds: 10,
+    });
+    assert.deepEqual(clampVideoTrimWindow(0, 10, 0), {
+      startSec: 0,
+      endSec: 0,
+      durationSeconds: 0,
+    });
+    assert.deepEqual(clampVideoTrimWindow(Number.NaN, Number.NaN, 60), {
+      startSec: 0,
+      endSec: HUD_MAX_TRIM_SECONDS,
+      durationSeconds: HUD_MAX_TRIM_SECONDS,
+    });
+  });
+
+  await check('selectVideoSamplesForWindow: starts at a keyframe and covers the range', () => {
+    // 1 s keyframes, 30 fps, matching the smallest generated MP4.
+    const samples = Array.from({ length: 90 }, (_, index) => ({
+      number: index,
+      offset: index * 100,
+      size: 100,
+      cts: index,
+      dts: index,
+      duration: 1,
+      isSync: index % 30 === 0,
+      timescale: 30,
+    }));
+    const selected = selectVideoSamplesForWindow(samples, 1.2, 2.2);
+    assert.equal(selected[0].number, 30);
+    assert.equal(selected[0].isSync, true);
+    assert.ok(selected.at(-1).number >= 66);
+    // Every sample kept is decodable in order.
+    for (let index = 1; index < selected.length; index += 1) {
+      assert.ok(selected[index].number === selected[index - 1].number + 1);
+    }
+    assert.deepEqual(selectVideoSamplesForWindow(samples, 5, 6), []);
+  });
+
+  await check('selectAudioSamplesForWindow: rebases timestamps to zero', () => {
+    const samples = Array.from({ length: 200 }, (_, index) => ({
+      number: index,
+      offset: index * 100,
+      size: 100,
+      cts: index * 1024,
+      dts: index * 1024,
+      duration: 1024,
+      isSync: true,
+      timescale: 44100,
+    }));
+    const selected = selectAudioSamplesForWindow(samples, 1.2, 2.2);
+    assert.ok(selected.length > 0);
+    // The first kept frame starts at or after the trim, rebased to 0 µs.
+    const expectedFirst = Math.round((selected[0].info.cts / 44100) * 1e6 - 1.2e6);
+    assert.equal(selected[0].timestampUs, expectedFirst);
+    assert.ok(selected[0].timestampUs >= 0 && selected[0].timestampUs < 50_000);
+    for (let index = 1; index < selected.length; index += 1) {
+      assert.ok(selected[index].timestampUs > selected[index - 1].timestampUs);
+    }
+    assert.equal(selected.at(-1).durationUs, Math.round((1024 / 44100) * 1e6));
+  });
+
+  await check('buildAacAudioSpecificConfig: LC audio config for common rates', () => {
+    assert.deepEqual(Array.from(buildAacAudioSpecificConfig(44100, 2)), [0x12, 0x10]);
+    assert.deepEqual(Array.from(buildAacAudioSpecificConfig(48000, 1)), [0x11, 0x88]);
+    assert.equal(buildAacAudioSpecificConfig(12345, 2), undefined);
+    assert.equal(buildAacAudioSpecificConfig(44100, 0), undefined);
   });
 
   // 21 points, 100 m apart, +5 m per point → a steady +5% climb.
