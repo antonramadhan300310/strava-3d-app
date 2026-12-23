@@ -24,6 +24,7 @@ import FlyoverMap, { type FlyoverMapHandle, type FlyoverMapStyle } from '@/compo
 import FlyoverQuickActions from '@/components/FlyoverQuickActions';
 import ElevationChart from '@/components/ElevationChart';
 import FlyoverExportSheet from '@/components/FlyoverExportSheet';
+import HudVideoSheet from '@/components/HudVideoSheet';
 import ShareActivitySheet from '@/components/ShareActivitySheet';
 import ActivityWeatherCard from '@/components/ActivityWeatherCard';
 import WaypointList from '@/components/WaypointList';
@@ -136,6 +137,8 @@ export default function ActivityDetail({
   const [introPending, setIntroPending] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
+  const [hudOpen, setHudOpen] = useState(false);
+  const [hudBusy, setHudBusy] = useState(false);
   const [offlineSaved, setOfflineSaved] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>('summary');
   const [profile, setProfile] = useState<RiderProfile>(loadRiderProfile);
@@ -161,6 +164,10 @@ export default function ActivityDetail({
   useEffect(() => {
     if (!isPro && exportOpen) setExportOpen(false);
   }, [isPro, exportOpen]);
+
+  useEffect(() => {
+    if (!isPro && hudOpen) setHudOpen(false);
+  }, [isPro, hudOpen]);
 
   // The action menu reports "Tersimpan" when this activity's corridor already
   // exists on the device, including regions saved in an earlier session.
@@ -192,6 +199,10 @@ export default function ActivityDetail({
 
   const handleExportRenderingChange = useCallback((rendering: boolean) => {
     setExportBusy(rendering);
+  }, []);
+
+  const handleHudRenderingChange = useCallback((rendering: boolean) => {
+    setHudBusy(rendering);
   }, []);
 
   const [weather, setWeather] = useState<ActivityWeather | null>(() => {
@@ -334,9 +345,19 @@ export default function ActivityDetail({
     setExportOpen(true);
   }, []);
 
+  const openHud = useCallback(() => {
+    playbackRef.current.pause();
+    setHudOpen(true);
+  }, []);
+
   /** The exporter leaves the camera on the last frame, so put the flyover back. */
   const closeExport = useCallback(() => {
     setExportOpen(false);
+    playbackRef.current.seek(playbackRef.current.progress);
+  }, []);
+
+  const closeHud = useCallback(() => {
+    setHudOpen(false);
     playbackRef.current.seek(playbackRef.current.progress);
   }, []);
 
@@ -552,6 +573,7 @@ export default function ActivityDetail({
         showSnap={!activity.isPlannedRoute}
         showOffline={Boolean(onSaveOfflineRoute) && activity.coordinates.length > 1}
         exportBusy={exportBusy}
+        hudBusy={hudBusy}
         offline={{
           downloading: offlineDownload?.downloading ?? false,
           percent: offlineDownload?.percent ?? 0,
@@ -561,6 +583,9 @@ export default function ActivityDetail({
         onToggleMapStyle={toggleMapStyle}
         onSnap={() => void snapToRoad()}
         onExport={isPro ? openExport : () => requirePro('Export Video MP4 khusus Pro.')}
+        onHudSticker={
+          isPro ? openHud : () => requirePro('Stiker Video HUD khusus Pro.')
+        }
         onSaveOffline={() => {
           if (!onSaveOfflineRoute) return;
           const coordinates = activity.coordinates
@@ -907,6 +932,15 @@ export default function ActivityDetail({
           onClose={closeExport}
           onNotice={onNotice}
           onRenderingChange={handleExportRenderingChange}
+        />
+      )}
+
+      {hudOpen && (
+        <HudVideoSheet
+          activity={activity}
+          onClose={closeHud}
+          onNotice={onNotice}
+          onRenderingChange={handleHudRenderingChange}
         />
       )}
 

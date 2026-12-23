@@ -246,7 +246,7 @@ export function isFlyoverExportSupported(): boolean {
   return typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined';
 }
 
-function buildEncoderConfig(
+export function buildEncoderConfig(
   codec: string,
   fps: FlyoverExportFps,
   bitrate: number,
@@ -444,7 +444,7 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(parts.join(''));
 }
 
-type StreamPart = { position: number; data: Uint8Array };
+export type StreamPart = { position: number; data: Uint8Array };
 
 /**
  * Turns StreamTarget writes into contiguous, file-order chunks.
@@ -453,7 +453,7 @@ type StreamPart = { position: number; data: Uint8Array };
  * after the media data has already been streamed out, so a later write to an
  * already-written range must replace the earlier bytes.
  */
-function mergeStreamParts(parts: StreamPart[]): Uint8Array[] {
+export function mergeStreamParts(parts: StreamPart[]): Uint8Array[] {
   const segments: StreamPart[] = [];
 
   for (const part of parts) {
@@ -499,12 +499,12 @@ function mergeStreamParts(parts: StreamPart[]): Uint8Array[] {
   return chunks;
 }
 
-function throwIfAborted(signal?: AbortSignal) {
+export function throwIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw new FlyoverExportAbortedError();
 }
 
 /** Waits until the encoder queue has room for another frame. */
-async function waitForEncoderQueue(encoder: VideoEncoder, signal?: AbortSignal) {
+export async function waitForEncoderQueue(encoder: VideoEncoder, signal?: AbortSignal) {
   while (encoder.encodeQueueSize >= ENCODE_QUEUE_LIMIT) {
     throwIfAborted(signal);
     await delay(12);
@@ -683,7 +683,7 @@ function font(size: number, weight: number | string = 600): string {
   return `${weight} ${size}px ${allmovaFontStack()}`;
 }
 
-function roundedRect(
+export function roundedRect(
   context: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -705,7 +705,7 @@ function roundedRect(
   context.closePath();
 }
 
-function truncateText(
+export function truncateText(
   context: CanvasRenderingContext2D,
   text: string,
   maxWidth: number,
