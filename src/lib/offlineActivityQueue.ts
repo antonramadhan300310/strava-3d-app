@@ -31,6 +31,8 @@ export type QueuedActivity = {
   rpe: number | null;
   /** Hike "Tandai Pos" pins; absent on items queued before this feature. */
   waypoints?: HikeWaypoint[];
+  /** Gear garage id linked when the recording was saved offline. */
+  gear_id?: string | null;
   queued_at: number;
 };
 
@@ -93,6 +95,7 @@ export function enqueueOfflineActivity(
     weather: activity.weather ?? null,
     rpe: activity.rpe ?? null,
     waypoints: parseHikeWaypoints(activity.waypoints),
+    gear_id: typeof activity.gearId === 'string' ? activity.gearId : null,
     queued_at: Date.now(),
   };
 
@@ -133,6 +136,7 @@ export async function flushOfflineActivityQueue(userId: string | null): Promise<
           weather: item.weather,
           rpe: item.rpe,
           waypoints: parseHikeWaypoints(item.waypoints),
+          gearId: item.gear_id ?? null,
         });
         saved += 1;
       } catch {

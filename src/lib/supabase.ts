@@ -195,6 +195,8 @@ export type RecordedActivity = {
   rpe?: number | null;
   /** Hike "Tandai Pos" pins, stored in the `waypoints` column. */
   waypoints?: HikeWaypoint[];
+  /** Gear garage id, stored in the GeoJSON properties as `gear_id`. */
+  gearId?: string | null;
 };
 
 /**
@@ -216,6 +218,8 @@ export async function saveRecordedActivity(activity: RecordedActivity): Promise<
   if (typeof activity.rpe === 'number') properties.rpe = activity.rpe;
   // The GeoJSON copy keeps the pins readable on a database without the column.
   if (waypoints.length > 0) properties.waypoints = waypoints;
+  const gearId = typeof activity.gearId === 'string' ? activity.gearId.trim() : '';
+  if (gearId) properties.gear_id = gearId;
 
   const row = {
     user_id: activity.userId,

@@ -23,8 +23,14 @@ import {
 } from 'lucide-react';
 import type { ActivityRecorderState } from '@/hooks/useActivityRecorder';
 import { useGuideProgress, type GuideProgressState } from '@/hooks/useGuideProgress';
+import { useGearGarage } from '@/hooks/useGearGarage';
 import type { ActivityRecord } from '@/lib/activity';
 import { detectClimbs, getLiveClimbState, type LiveClimbState } from '@/lib/climbDetection';
+import {
+  gearSportForActivityType,
+  resolveDefaultGear,
+  type GearItem,
+} from '@/lib/gearGarage';
 import { formatGuideDistance, guideRouteToLngLatEle, type GuideRoute } from '@/lib/guideRoute';
 import { formatDuration } from '@/lib/metrics';
 import { isRouteVoiceMuted, setRouteVoiceMuted } from '@/lib/routeVoice';
@@ -92,6 +98,7 @@ export default function RecordOverlay({
   const [showSave, setShowSave] = useState(false);
   const [title, setTitle] = useState('');
   const [rpe, setRpe] = useState<number | null>(null);
+  const [gearId, setGearId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -106,6 +113,18 @@ export default function RecordOverlay({
   // The HUD stays up while elevations are fetched so the numbers do not blink out.
   const active = recorder.phase !== 'idle';
   const finished = recorder.finishResult !== null;
+
+  const gearGarage = useGearGarage();
+  const gearSport = gearSportForActivityType(recorder.activityType);
+  const matchingGear = useMemo<GearItem[]>(
+    () => gearGarage.gear.filter((item) => !item.retired && item.sportType === gearSport),
+    [gearGarage.gear, gearSport],
+  );
+  const defaultGear = useMemo(
+    () => resolveDefaultGear(gearGarage.gear, gearSport),
+    [gearGarage.gear, gearSport],
+  );
+  const selectedGear = matchingGear.find((item) => item.id === gearId) ?? null;
 
   // localStorage is client-only, so the mute preference loads after hydration.
   useEffect(() => {
@@ -181,8 +200,9 @@ export default function RecordOverlay({
     setTitle(suggestedTitle(recorder.activityType));
     setSaveError(null);
     setRpe(null);
+    setGearId(defaultGear?.id ?? null);
     setShowSave(true);
-  }, [finished, recorder.activityType]);
+  }, [finished, recorder.activityType, defaultGear?.id]);
 
   const confirmSave = async () => {
     const trimmed = title.trim();
@@ -193,7 +213,7 @@ export default function RecordOverlay({
     setSaving(true);
     setSaveError(null);
     try {
-      await recorder.saveActivity(trimmed, rpe);
+      await recorder.saveActivity(trimmed, rpe, gearId);
       setShowSave(false);
       onSessionEnd();
     } catch (cause) {
@@ -572,6 +592,50 @@ export default function RecordOverlay({
                 })}
               </div>
             </div>
+
+            {matchingGear.length > 0 && (
+              <div className="mb-3">
+                <div className="mb-1 flex items-center justify-between">
+                  <span className="text-xs text-slate-400">Gear (opsional)</span>
+                  <span className="text-[10px] font-semibold text-slate-300">
+                    {selectedGear ? selectedGear.name : 'Tanpa gear'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Pilih gear">
+                  <button
+                    type="button"
+                    aria-pressed={gearId === null}
+                    onClick={() => setGearId(null)}
+                    className={`rounded-full border px-2.5 py-1 text-[10px] font-semibold transition active:scale-95 ${
+                      gearId === null
+                        ? 'border-[#B9F51E] bg-[#B9F51E] text-[#0D1112]'
+                        : 'border-white/15 bg-[#1E2E16] text-slate-300'
+                    }`}
+                  >
+                    Tanpa Gear
+                  </button>
+                  {matchingGear.map((item) => {
+                    const selected = item.id === gearId;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => setGearId(item.id)}
+                        className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold transition active:scale-95 ${
+                          selected
+                            ? 'border-[#B9F51E] bg-[#B9F51E] text-[#0D1112]'
+                            : 'border-white/15 bg-[#1E2E16] text-slate-300'
+                        }`}
+                      >
+                        {item.category === 'bike' ? <Bike size={11} /> : <Footprints size={11} />}
+                        {item.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {recorder.waypoints.length > 0 && (
               <div className="mb-3">
