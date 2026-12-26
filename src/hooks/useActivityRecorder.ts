@@ -642,7 +642,7 @@ export function useActivityRecorder() {
     manualPauseRef.current = { totalMs: 0, startedAt: null };
   }, [stopBackgroundService]);
 
-  const saveActivity = useCallback(async (title: string, rpe?: number | null) => {
+  const saveActivity = useCallback(async (title: string, rpe?: number | null, gearId?: string | null) => {
     if (!finishResult) throw new Error('Belum ada rekaman yang selesai diproses.');
     if (!isSupabaseConfigured) {
       throw new Error(
@@ -672,6 +672,7 @@ export function useActivityRecorder() {
       weather,
       rpe: rpe ?? null,
       waypoints: waypointsRef.current,
+      gearId: gearId ?? null,
     };
 
     const queueForLater = () => {

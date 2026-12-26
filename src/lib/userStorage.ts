@@ -19,6 +19,7 @@ export const USER_STORAGE_KEYS = {
   session: 'tracker3d:active-session:v1',
   offlineActivities: 'tracker3d_offline_activities_v1',
   lastSeenAnnouncement: 'tracker3d_last_seen_announcement_v1',
+  gearGarage: 'tracker3d_gear_garage_v1',
 } as const;
 
 /** Device-wide keys written before accounts existed. */

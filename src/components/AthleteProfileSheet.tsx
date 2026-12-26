@@ -20,6 +20,7 @@ import {
   Save,
   Trash2,
   UserRound,
+  Wrench,
   X,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
@@ -50,6 +51,7 @@ import { TUTORIAL_URL, openTutorial } from '@/lib/tutorial';
 import ProPaywallSheet from './ProPaywallSheet';
 import PrivacyPolicyLink from './PrivacyPolicyLink';
 import WorkoutReminderSection from './WorkoutReminderSection';
+import GearGarageSheet from './GearGarageSheet';
 
 type Props = {
   open: boolean;
@@ -145,6 +147,7 @@ export default function AthleteProfileSheet({ open, activities, onClose, onSaved
   const [otaVersions, setOtaVersions] = useState<{ native: string; bundle: string } | null>(null);
   const [otaChecking, setOtaChecking] = useState(false);
   const [otaNotice, setOtaNotice] = useState<OtaNotice | null>(null);
+  const [gearOpen, setGearOpen] = useState(false);
   const nativeOta = isNativeApp();
 
   // The context profile is the source of truth; localStorage only fills the gap
@@ -538,6 +541,23 @@ export default function AthleteProfileSheet({ open, activities, onClose, onSaved
             </span>
             <ExternalLink size={13} className="shrink-0 text-[#B9F51E]" aria-hidden="true" />
           </a>
+
+          <button
+            type="button"
+            onClick={() => setGearOpen(true)}
+            className="mb-3 flex w-full items-center gap-2.5 rounded-xl border border-[#B9F51E]/30 bg-[#1E2E16]/60 px-3 py-2.5 text-left transition active:scale-[0.99] active:bg-[#1E2E16]"
+          >
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#B9F51E]/15 text-[#B9F51E]">
+              <Wrench size={16} aria-hidden="true" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[12px] font-semibold text-slate-100">Garasi Gear</span>
+              <span className="block truncate text-[10px] text-slate-400">
+                Sepeda &amp; sepatu, jarak dan keausan
+              </span>
+            </span>
+            <span className="shrink-0 text-[10px] font-semibold text-[#B9F51E]">Kelola</span>
+          </button>
 
           <section className="rounded-xl border border-white/10 bg-[#151B1D]/70 p-3">
             <div className="flex items-center justify-between gap-2">
@@ -1141,6 +1161,11 @@ export default function AthleteProfileSheet({ open, activities, onClose, onSaved
       )}
 
       <ProPaywallSheet open={paywallOpen} onClose={() => setPaywallOpen(false)} />
+      <GearGarageSheet
+        open={gearOpen}
+        onClose={() => setGearOpen(false)}
+        activities={activities}
+      />
     </div>
   );
 }

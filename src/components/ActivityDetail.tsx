@@ -18,6 +18,7 @@ import {
   Timer,
   TrendingUp,
   Trophy,
+  Wrench,
   Zap,
 } from 'lucide-react';
 import FlyoverMap, { type FlyoverMapHandle, type FlyoverMapStyle } from '@/components/FlyoverMap';
@@ -35,7 +36,8 @@ import VirtualPowerCard from '@/components/VirtualPowerCard';
 import AthleteProfileSheet from '@/components/AthleteProfileSheet';
 import ProPaywallSheet from '@/components/ProPaywallSheet';
 import { useAuth } from '@/context/AuthContext';
-import { flyoverDurationMs, useFlyoverPlayback } from '@/hooks/useFlyoverPlayback';
+import { useFlyoverPlayback, flyoverDurationMs } from '@/hooks/useFlyoverPlayback';
+import { useGearGarage } from '@/hooks/useGearGarage';
 import type { ActivityRecord } from '@/lib/activity';
 import {
   computeGAP,
@@ -52,6 +54,16 @@ import { buildFlyoverPath, type FlyoverSample } from '@/lib/flyover';
 import { loadOfflineRegions } from '@/lib/offlineMapStorage';
 import { buildRouteMilestones } from '@/lib/routeMilestones';
 import { detectClimbs } from '@/lib/climbDetection';
+import {
+  computeGearStats,
+  formatGearSessions,
+  formatGearWearLine,
+  gearSportForActivityType,
+  gearStatusMeta,
+  getActivityGearId,
+  withGearProperties,
+  type GearItem,
+} from '@/lib/gearGarage';
 import {
   buildWaypointPins,
   removeHikeWaypoint,
@@ -146,6 +158,18 @@ export default function ActivityDetail({
   const [profile, setProfile] = useState<RiderProfile>(loadRiderProfile);
   const [profileOpen, setProfileOpen] = useState(false);
   const [rpe, setRpe] = useState<number | null>(() => getActivityRpe(activity));
+  const gearGarage = useGearGarage();
+  const [linkedGearId, setLinkedGearId] = useState<string | null>(() =>
+    getActivityGearId(activity),
+  );
+  const [gearPickerOpen, setGearPickerOpen] = useState(false);
+
+  // The stored properties are the source of truth when the row is replaced
+  // (a gear write, a snap) or another activity is opened.
+  useEffect(() => {
+    setLinkedGearId(getActivityGearId(activity));
+    setGearPickerOpen(false);
+  }, [activity]);
 
   const requirePro = useCallback((reason: string) => {
     setPaywallReason(reason);
@@ -463,6 +487,38 @@ export default function ActivityDetail({
     [activity, profile],
   );
 
+  const gearSport = gearSportForActivityType(activity.activityType);
+  const matchingGear = useMemo<GearItem[]>(
+    () => gearGarage.gear.filter((item) => !item.retired && item.sportType === gearSport),
+    [gearGarage.gear, gearSport],
+  );
+  const linkedGear = gearGarage.gear.find((item) => item.id === linkedGearId) ?? null;
+  const linkedGearStat = useMemo(
+    () => computeGearStats(gearGarage.gear, allActivities).find((stat) => stat.gear.id === linkedGearId) ?? null,
+    [gearGarage.gear, allActivities, linkedGearId],
+  );
+
+  /** Links or unlinks a gear without touching weather, RPE, waypoints or track_times. */
+  const handleGearChange = useCallback(
+    async (nextGearId: string | null) => {
+      setLinkedGearId(nextGearId);
+      setGearPickerOpen(false);
+      const properties = withGearProperties(activity.geojson?.properties, nextGearId);
+      onTrackUpdated({ ...activity, geojson: { properties } });
+      if (!user) {
+        onNotice('Gear disimpan di perangkat ini saja.');
+        return;
+      }
+      try {
+        await updateActivityProperties(activity.id, activity.coordinates, properties, user.id);
+        onNotice(nextGearId ? 'Gear aktivitas diperbarui.' : 'Gear dilepas dari aktivitas.');
+      } catch {
+        onNotice('Gagal menyimpan gear ke cloud. Coba lagi saat online.');
+      }
+    },
+    [activity, onNotice, onTrackUpdated, user],
+  );
+
   /** Caches locally and mirrors into GeoJSON properties; offline failures are silent. */
   const handleRpeChange = useCallback(
     (next: number) => {
@@ -763,6 +819,96 @@ export default function ActivityDetail({
                 )}
 
                 <ActivityWeatherCard weather={weather} loading={weatherLoading} />
+
+                {(linkedGear || linkedGearId || matchingGear.length > 0) && (
+                  <section className="mt-2.5 rounded-xl border border-white/10 bg-[#1E2E16]/60 p-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="flex items-center gap-1 text-[9px] font-semibold uppercase tracking-wide text-slate-400">
+                        <Wrench size={11} />
+                        Gear Digunakan
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setGearPickerOpen((value) => !value)}
+                        className="rounded-full bg-[#2A3538]/60 px-2 py-0.5 text-[10px] font-semibold text-slate-200 active:scale-95"
+                      >
+                        {gearPickerOpen ? 'Batal' : linkedGear ? 'Ubah' : 'Tautkan'}
+                      </button>
+                    </div>
+
+                    {gearPickerOpen ? (
+                      <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-label="Pilih gear">
+                        <button
+                          type="button"
+                          aria-pressed={linkedGearId === null}
+                          onClick={() => void handleGearChange(null)}
+                          className={`rounded-full border px-2.5 py-1 text-[10px] font-semibold transition active:scale-95 ${
+                            linkedGearId === null
+                              ? 'border-[#B9F51E] bg-[#B9F51E] text-[#0D1112]'
+                              : 'border-white/15 bg-[#1E2E16] text-slate-300'
+                          }`}
+                        >
+                          Tanpa Gear
+                        </button>
+                        {matchingGear.map((item) => {
+                          const selected = item.id === linkedGearId;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              aria-pressed={selected}
+                              onClick={() => void handleGearChange(item.id)}
+                              className={`flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold transition active:scale-95 ${
+                                selected
+                                  ? 'border-[#B9F51E] bg-[#B9F51E] text-[#0D1112]'
+                                  : 'border-white/15 bg-[#1E2E16] text-slate-300'
+                              }`}
+                            >
+                              {item.category === 'bike' ? <Bike size={11} /> : <Footprints size={11} />}
+                              {item.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : linkedGear ? (
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#B9F51E]/12 text-[#B9F51E]">
+                          {linkedGear.category === 'bike' ? <Bike size={16} /> : <Footprints size={16} />}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[12px] font-semibold text-slate-100">
+                            {linkedGear.name}
+                            {linkedGear.retired && (
+                              <span className="ml-1 text-[9px] font-normal text-slate-500">(pensiun)</span>
+                            )}
+                          </p>
+                          <p className="text-[10px] text-slate-400">
+                            {linkedGearStat
+                              ? `${formatGearWearLine(linkedGearStat.distanceKm, linkedGear.maxDistanceKm)} • ${formatGearSessions(linkedGearStat.sessionCount)}`
+                              : `${formatGearSessions(0)}`}
+                          </p>
+                        </div>
+                        {linkedGearStat && (
+                          <span
+                            className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[8px] font-bold ${gearStatusMeta(linkedGearStat.status).badgeClass}`}
+                          >
+                            {gearStatusMeta(linkedGearStat.status).label}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setGearPickerOpen(true)}
+                        className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-white/20 py-2 text-[11px] font-semibold text-slate-300 active:scale-[0.99]"
+                      >
+                        <Wrench size={13} />
+                        {linkedGearId ? 'Gear tidak ditemukan — pilih ulang' : 'Tautkan gear ke aktivitas ini'}
+                      </button>
+                    )
+                    }
+                  </section>
+                )}
 
                 {isPro ? (
                   <ActivityRpeCard
