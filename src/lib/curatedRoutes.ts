@@ -215,7 +215,7 @@ export function toCuratedGuideRoute(route: CuratedRoute): GuideRoute | null {
   // single bad row cannot poison the whole guide.
   const coordinates: LatLng[] = route.coordinates
     .filter(([lng, lat]) => isValidLngLat(lng, lat))
-    .map(([lng, lat]) => [lat, lng]);
+    .map(([lng, lat, ele]) => [lat, lng, Number.isFinite(ele) ? ele : 0]);
   if (coordinates.length < 2) return null;
 
   return {

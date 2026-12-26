@@ -23,6 +23,7 @@ import {
 import FlyoverMap, { type FlyoverMapHandle, type FlyoverMapStyle } from '@/components/FlyoverMap';
 import FlyoverQuickActions from '@/components/FlyoverQuickActions';
 import ElevationChart from '@/components/ElevationChart';
+import ClimbList from '@/components/ClimbList';
 import FlyoverExportSheet from '@/components/FlyoverExportSheet';
 import HudVideoSheet from '@/components/HudVideoSheet';
 import ShareActivitySheet from '@/components/ShareActivitySheet';
@@ -50,6 +51,7 @@ import {
 import { buildFlyoverPath, type FlyoverSample } from '@/lib/flyover';
 import { loadOfflineRegions } from '@/lib/offlineMapStorage';
 import { buildRouteMilestones } from '@/lib/routeMilestones';
+import { detectClimbs } from '@/lib/climbDetection';
 import {
   buildWaypointPins,
   removeHikeWaypoint,
@@ -262,6 +264,8 @@ export default function ActivityDetail({
   }, [activity]);
 
   const path = useMemo(() => buildFlyoverPath(activity.coordinates), [activity.coordinates]);
+  // ClimbPro list: pure analysis of the saved track, cached per coordinate row.
+  const climbs = useMemo(() => detectClimbs(activity.coordinates), [activity.coordinates]);
   // Legacy rows have no waypoints; the memo keeps one array identity per row so
   // the flyover pins are not rebuilt on every render.
   const waypoints = useMemo(() => activity.waypoints ?? [], [activity.waypoints]);
@@ -795,6 +799,12 @@ export default function ActivityDetail({
                     progress={playback.telemetry.progress}
                   />
                 </div>
+
+                {climbs.length > 0 && (
+                  <div className="mt-2.5">
+                    <ClimbList climbs={climbs} />
+                  </div>
+                )}
 
                 {analytics.matched.length >= 2 &&
                   (isPro ? (
