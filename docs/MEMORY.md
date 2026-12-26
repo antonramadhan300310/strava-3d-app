@@ -186,6 +186,33 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     `<canvas>` live (video asli + HUD, ikut slider), trim 30 detik, dan slider **Cocokkan posisi
     waktu di aktivitas** dengan badge **Auto-sync**. Tes: `npm run test:hudvideo` (kini masuk
     `npm test`). OTA-safe: JS/TS saja + dependency pure-JS `mp4box` di chunk lazy.
+18. **Video Rekap Tahunan (Year in Sport Video) — Route Grid & Editorial Journey** —
+    `src/lib/yearVideoPlan.ts` (murni, DOM-free) memfilter aktivitas valid di tahun terpilih
+    (`is_planned_route !== true`, ≥ 2 titik), mengurutkannya kronologis, menurunkan polyline ke
+    ±72 titik, lalu menormalkan tiap rute ke kotak relatif **`[-1, 1]`** (berpusat di titik tengah
+    rute, rasio aspek terjaga lewat satu faktor skala bersama) supaya rute beda kota tetap rapi di
+    grid maupun saat ditumpuk. Modul ini juga menandai `longestRouteId`, memilih **milestones**
+    otomatis (`longest`, `climb`, `big`, `first` — satu rute satu milestone, label `30 AGU, 30,0 KM`)
+    dan menghitung kumulatif per indeks (`cumulativeKm/Activities/Hours/ElevationM`, `monthLabel`)
+    plus helper animasi `yearVideoRouteAtProgress` / `interpolateYearVideoCumulative` /
+    `selectYearVideoGridRoutes`. `src/lib/yearVideoExporter.ts` merender **720×1280 @ 30 fps** dengan
+    `renderYearVideoFrame(ctx, w, h, progress, config)` (dipakai preview dan ekspor, jadi tidak bisa
+    berbeda): template **Route Grid** (12 dtk) — teks tahun liquid memakai `ctx.clip()` pada jalur
+    gelombang, KM berjalan, grid mini-rute atas & bawah dengan garis + titik ujung + label jarak
+    (rute terjauh warna aksen berbeda), lalu statistik aktivitas/jam/elevasi dan finale bersih;
+    template **Editorial Journey** (15 dtk) — semua rute digambar kronologis dan menumpuk jadi jaring
+    *pseudo-depth*, bulan berjalan di kanan atas, angka kumulatif di bawah, judul milestone
+    bergantian, ditutup zoom-out + rute terjauh menyala. Latar Route Grid bisa **Video Galeri**
+    (`mp4box` demux + `VideoDecoder` + audio AAC/Opus `addAudioChunkRaw`, fallback `<video>` senyap),
+    **Foto Galeri**, atau **Latar Gelap**; aksen Lime/Sunset/Putih; tema editorial Cream/Dark.
+    `src/components/YearInSportVideoSheet.tsx` (portal `fixed z-[95]`, stage
+    `config → rendering → done/error`) menyediakan preview `<canvas>` 9:16 dengan play/pause +
+    scrubber, pemilih template/aksen/tema/latar, progress bar ekspor, lalu simpan/bagikan dengan alur
+    yang sama seperti `HudVideoSheet` (chunked `Filesystem.writeFile/appendFile` →
+    `saveMediaToGallery` → `Documents/ALLMOVA` → `Share.share`). Tombol **🎬 Buat Video Rekap**
+    (badge PRO) ada di footer `YearInSportSheet` di samping Simpan/Bagikan. Tes:
+    `npm run test:yearvideo`. OTA-safe: tanpa perubahan `android/`, `capacitor.config.ts`, atau
+    dependency (`mp4box`/`mp4-muxer` sudah ada).
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting
 
@@ -230,6 +257,7 @@ hanya menyentuh `src/` cukup dirilis via OTA (lihat
 | Power/profil | `src/lib/powerAndEffort.ts`, `src/lib/riderProfile.ts`, `src/components/AthleteProfileSheet.tsx` |
 | Langganan | `src/lib/subscription.ts`, `src/lib/planState.ts`, `src/lib/subscriptionAndDeviceGuard.ts`, `src/context/AuthContext.tsx` |
 | Notifikasi | `src/lib/announcements.ts`, `src/context/AnnouncementsContext.tsx`, `src/components/NotificationBell.tsx` |
+| Rekap tahunan & video | `src/lib/yearSummary.ts`, `src/components/YearInSportSheet.tsx`, `src/lib/yearVideoPlan.ts`, `src/lib/yearVideoExporter.ts`, `src/components/YearInSportVideoSheet.tsx` |
 | OTA | `src/lib/otaUpdater.ts`, `src/components/OtaUpdateManager.tsx` |
 | Native | `android/app/src/main/java/com/allmova/app/*.java` |
 | DB | `supabase/migrations/*.sql` |
