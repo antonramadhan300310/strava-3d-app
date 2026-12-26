@@ -423,6 +423,34 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   and `HudVideoSheet` adds the **✨ Auto-Magic** button + chips above the Trim sliders plus a
   pill; the manual trim / GPS-sync / preset controls stay untouched and clear the pill when
   moved. Tests: `npm run test:highlights`.
+- `src/lib/yearVideoPlan.ts` + `src/lib/yearVideoExporter.ts` + `src/components/YearInSportVideoSheet.tsx`
+  — **Video Rekap Tahunan (Year in Sport video)**. `yearVideoPlan.ts` is pure/DOM-free:
+  `buildYearVideoPlan(activities, year)` keeps only recorded activities of the year with ≥ 2
+  coordinates, sorts them chronologically, downsamples each polyline to
+  `YEAR_VIDEO_MAX_ROUTE_POINTS` (72) and normalises every route into the relative box `[-1, 1]`
+  (centred on the route's midpoint, aspect preserved by one shared scale factor) so grid cells and
+  the stacked editorial canvas both stay tidy; it also exposes `longestRouteId`/`longestRouteIndex`,
+  the automatic `milestones` (`longest` → `climb` → `big` → `first`, one per route, label
+  `30 AGU, 30,0 KM`), per-index `cumulative` counters and the animation helpers
+  `yearVideoRouteAtProgress`, `interpolateYearVideoCumulative`, `selectYearVideoGridRoutes`.
+  `yearVideoExporter.ts` renders 720×1280 @ 30 fps through
+  `renderYearVideoFrame(ctx, width, height, progress, config)` (the sheet preview and
+  `exportYearVideoMp4` call the same function, so they cannot drift): template **Route Grid**
+  (12 s — liquid year fill via `ctx.clip()` over a wave path, running total KM, top/bottom bands of
+  the rider's own mini-routes with the longest in a second accent, then the activity/hour/elevation
+  stats and a clean finale) and **Editorial Journey** (15 s — chronological routes stacking into a
+  pseudo-depth web, running month top-right, cumulative counters below with milestone titles, closing
+  on a zoom-out with the longest route lit). Route Grid backgrounds are gallery video
+  (`mp4box` demux → `VideoDecoder` → cover-fit canvas, AAC/Opus passed through with
+  `addAudioChunkRaw`, `<video>`+seek silent fallback), gallery photo, or the dark ALLMOVA gradient;
+  accents Lime/Sunset/White; editorial themes Cream/Dark. The sheet (`fixed z-[95]`, stages
+  `config → rendering → done/error`) has the 9:16 play/pause + scrub preview, template/accent/theme/
+  background pickers, a real-time export bar and the same chunked
+  `Filesystem.writeFile/appendFile` → `saveMediaToGallery` → `Documents/ALLMOVA` → `Share.share`
+  chain as `HudVideoSheet`. Entry point: the **🎬 Buat Video Rekap** (PRO badge) button in
+  `YearInSportSheet` next to Simpan/Bagikan. OTA-safe: JS/TS only, no `android/`,
+  `capacitor.config.ts` or dependency change. Tests: `npm run test:yearvideo`.
+
 - `src/lib/heatmapCache.ts` — splits every track into ~11 m `segmentKey` buckets and sums how
   often each one was ridden into a `weight` property.
 - `src/lib/heatmapRenderer.ts` — paint for the three heatmap layers: charcoal `casing`
@@ -708,6 +736,7 @@ npm run test:notifications  # workout reminder schedule + FCM payload/token help
 npm run test:manifest       # Android 13/14 manifest merge, google-services gating, CI secret injection (scripts/android-manifest.test.mjs)
 node scripts/hike-waypoints.test.mjs  # pos numbering, parse/fallback, flyover overlay timing
 npm run test:hudvideo       # elapsed→progress, 30 s trim clamp, video↔GPS sync, sample windows (scripts/hud-video.test.mjs)
+npm run test:yearvideo      # year video plan: chronological order, [-1,1] normalisation, milestones, cumulative counters (scripts/year-video-plan.test.mjs)
 npm test                    # all of the above (the waypoint suite is run separately)
 ```
 
@@ -791,6 +820,14 @@ The product/technical documentation lives in `docs/` and is kept in sync with `m
 
 Recently shipped and stable on `main`:
 
+- **Video Rekap Tahunan (Year in Sport Video)** — `src/lib/yearVideoPlan.ts` plans the year's routes
+  (chronological, `[-1, 1]` normalised, longest + milestones + cumulative counters) and
+  `src/lib/yearVideoExporter.ts` renders two cinematic 9:16 templates (**Route Grid** 12 s,
+  **Editorial Journey** 15 s) through the existing WebCodecs + `mp4-muxer` pipeline, with gallery
+  video (audio passthrough) / photo / dark backgrounds for Route Grid and Cream/Dark themes for
+  Editorial. `YearInSportVideoSheet` adds a live preview, scrubber, template/accent/background
+  pickers and save/share; the **🎬 Buat Video Rekap** button lives in `YearInSportSheet`. OTA-safe:
+  JS/TS only. Tests: `npm run test:yearvideo`.
 - **Tahap 2: Deteksi Segmen Tanjakan (Cat 1–4 / HC) & ClimbPro Live** — `src/lib/climbDetection.ts`
   scores every significant climb from the existing `routeAnalysis` samples (≥ 350 m, ≥ 3%, ≥ 25 m
   gain, dips < 150 m merged), classifies it (`Tanjakan` → `Cat 4` → … → `HC`) and powers

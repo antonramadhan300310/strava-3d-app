@@ -14,6 +14,8 @@ import {
   Trophy,
 } from 'lucide-react';
 import AllmovaLogo from '@/components/AllmovaLogo';
+import YearInSportVideoSheet from '@/components/YearInSportVideoSheet';
+import { useAuth } from '@/context/AuthContext';
 import type { ActivityRecord } from '@/lib/activity';
 import {
   computeYearSummary,
@@ -51,6 +53,7 @@ const SIZE_KEYS: ShareSizeKey[] = ['story', 'feed'];
 
 /** Year in Sport recap: year switcher, hero stats, monthly bars and records. */
 export default function YearInSportSheet({ activities, onClose, onNotice }: Props) {
+  const { isPro } = useAuth();
   const years = useMemo(() => getAvailableActivityYears(activities), [activities]);
   const availableYears = useMemo(
     () => (years.length > 0 ? years : [new Date().getFullYear()]),
@@ -61,6 +64,7 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
   const [sizeKey, setSizeKey] = useState<ShareSizeKey>('story');
   const [busy, setBusy] = useState<BusyAction>(null);
   const [error, setError] = useState<string | null>(null);
+  const [videoOpen, setVideoOpen] = useState(false);
 
   const activeYear = availableYears.includes(selectedYear) ? selectedYear : availableYears[0];
   const summary = useMemo(
@@ -377,6 +381,24 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
           </button>
         </div>
 
+        <button
+          type="button"
+          onClick={() => {
+            if (!isPro) {
+              onNotice?.('Video Rekap Tahunan khusus Pro.');
+              return;
+            }
+            setVideoOpen(true);
+          }}
+          disabled={!hasActivities}
+          className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-[#A3E635]/45 bg-[#A3E635]/10 py-2.5 text-xs font-bold text-[#A3E635] transition active:scale-[0.98] disabled:opacity-40"
+        >
+          🎬 Buat Video Rekap
+          <span className="rounded-full border border-[#A3E635]/40 px-1.5 py-0.5 text-[8px] font-bold text-[#A3E635]">
+            PRO
+          </span>
+        </button>
+
         {error && <p className="mt-1.5 text-center text-[10px] text-rose-400">{error}</p>}
         {!hasActivities && (
           <p className="mt-1.5 text-center text-[10px] text-slate-500">
@@ -384,6 +406,15 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
           </p>
         )}
       </div>
+
+      {videoOpen && (
+        <YearInSportVideoSheet
+          activities={activities}
+          year={activeYear}
+          onClose={() => setVideoOpen(false)}
+          onNotice={onNotice}
+        />
+      )}
     </div>
   );
 }

@@ -1,0 +1,366 @@
+#!/usr/bin/env node
+/**
+ * Regression test for `src/lib/yearVideoPlan.ts`, the pure planning layer behind
+ * the Year in Sport video (chronological routes, `[-1, 1]` normalisation,
+ * milestones, cumulative counters and the preview/exporter progress helpers).
+ *
+ * Usage: node scripts/year-video-plan.test.mjs
+ */
+
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import ts from 'typescript';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const root = path.resolve(here, '..');
+
+const tempDir = await mkdtemp(path.join(tmpdir(), 'allmova-year-video-test-'));
+
+async function transpile(name) {
+  const source = await readFile(path.join(root, 'src/lib', `${name}.ts`), 'utf8');
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  });
+  await writeFile(
+    path.join(tempDir, `${name}.mjs`),
+    outputText.replace(/from '\.\/([a-zA-Z]+)'/g, "from './$1.mjs'"),
+  );
+}
+
+await transpile('yearVideoPlan');
+const planModule = await import(pathToFileURL(path.join(tempDir, 'yearVideoPlan.mjs')).href);
+const {
+  YEAR_VIDEO_MAX_ROUTE_POINTS,
+  YEAR_VIDEO_MONTHS_UPPER,
+  buildYearVideoPlan,
+  formatYearVideoDayLabel,
+  formatYearVideoKm,
+  interpolateYearVideoCumulative,
+  normalizeRouteToUnitBox,
+  selectYearVideoGridRoutes,
+  yearVideoRouteAtProgress,
+} = planModule;
+
+const results = [];
+async function check(name, fn) {
+  try {
+    await fn();
+    results.push(`ok   ${name}`);
+  } catch (error) {
+    results.push(`FAIL ${name}: ${error.message}`);
+    process.exitCode = 1;
+  }
+}
+
+/** Local-midday ISO stamp so the calendar day never shifts across time zones. */
+function iso(year, monthIndex, day) {
+  return new Date(year, monthIndex, day, 12, 0, 0).toISOString();
+}
+
+/** A small north-east walk around a base coordinate, with `count` vertices. */
+function routeCoordinates(baseLng, baseLat, count = 6) {
+  const points = [];
+  for (let index = 0; index < count; index += 1) {
+    const step = index / Math.max(1, count - 1);
+    points.push([baseLng + step * 0.02, baseLat + step * 0.01, 100 + index]);
+  }
+  return points;
+}
+
+function activity({
+  id,
+  title,
+  year = 2026,
+  monthIndex = 0,
+  day = 5,
+  km,
+  elevation = 0,
+  duration = 3600,
+  type = 'cycling',
+  planned = false,
+  coordinates = routeCoordinates(107.6, -6.9),
+}) {
+  return {
+    id,
+    title,
+    activityType: type,
+    isPlannedRoute: planned,
+    distanceMeters: km * 1000,
+    elevationGain: elevation,
+    durationSeconds: duration,
+    coordinates,
+    createdAt: iso(year, monthIndex, day),
+  };
+}
+
+const dataset = [
+  // Deliberately out of order so the sort is exercised.
+  activity({ id: 'r3', title: 'Rute Terjauh', monthIndex: 2, day: 20, km: 45, elevation: 300 }),
+  activity({ id: 'r1', title: 'Gowes Awal Tahun', monthIndex: 0, day: 5, km: 20, elevation: 200 }),
+  activity({ id: 'r5', title: 'Sore Santai', monthIndex: 4, day: 1, km: 8, elevation: 50 }),
+  activity({ id: 'r2', title: 'Puncak Berapi', monthIndex: 1, day: 10, km: 12, elevation: 900, type: 'hike' }),
+  activity({ id: 'r4', title: 'Long Ride', monthIndex: 3, day: 12, km: 40, elevation: 120 }),
+  activity({ id: 'r6', title: 'Jalan Pagi', monthIndex: 4, day: 2, km: 5, elevation: 20, type: 'walking' }),
+  activity({ id: 'planned', title: 'Rute Rencana', monthIndex: 5, day: 1, km: 90, planned: true }),
+  activity({ id: 'other-year', title: 'Tahun Lalu', year: 2025, monthIndex: 6, day: 1, km: 70 }),
+  activity({ id: 'no-gps', title: 'Tanpa GPS', monthIndex: 7, day: 1, km: 15, coordinates: [] }),
+  activity({
+    id: 'one-point',
+    title: 'Satu Titik',
+    monthIndex: 8,
+    day: 1,
+    km: 3,
+    coordinates: [[107.6, -6.9, 0]],
+  }),
+  { ...activity({ id: 'bad-date', title: 'Tanggal Rusak', monthIndex: 9, day: 1, km: 9 }), createdAt: 'bukan-tanggal' },
+];
+
+const plan = buildYearVideoPlan(dataset, 2026);
+
+await check('keeps only valid recorded routes of the selected year', () => {
+  assert.deepEqual(
+    plan.routes.map((route) => route.id),
+    ['r1', 'r2', 'r3', 'r4', 'r5', 'r6'],
+  );
+  assert.equal(plan.routes.length, 6);
+  assert.equal(plan.totals.activities, 6);
+  assert.ok(plan.routes.every((route) => !route.id.includes('planned')));
+});
+
+await check('orders routes chronologically January → December', () => {
+  const stamps = plan.routes.map((route) => Date.parse(route.dateIso));
+  for (let index = 1; index < stamps.length; index += 1) {
+    assert.ok(stamps[index] >= stamps[index - 1], 'routes are not chronological');
+  }
+  assert.deepEqual(
+    plan.routes.map((route) => route.monthLabel),
+    ['JAN', 'FEB', 'MAR', 'APR', 'MEI', 'MEI'],
+  );
+  assert.deepEqual(
+    plan.routes.map((route) => route.index),
+    [0, 1, 2, 3, 4, 5],
+  );
+});
+
+await check('month table and short labels use the Indonesian uppercase form', () => {
+  assert.equal(YEAR_VIDEO_MONTHS_UPPER.length, 12);
+  assert.equal(YEAR_VIDEO_MONTHS_UPPER[7], 'AGU');
+  const agosto = new Date(2026, 7, 30, 12, 0, 0);
+  assert.equal(formatYearVideoDayLabel(agosto), '30 AGU');
+  assert.equal(formatYearVideoKm(30), '30,0');
+  assert.equal(formatYearVideoKm(1240.4), '1.240');
+  const longest = plan.routes[2];
+  assert.equal(longest.dayLabel, '20 MAR');
+  assert.equal(longest.label, '20 MAR, 45,0 KM');
+});
+
+await check('normalised coordinates stay inside [-1, 1] and keep the aspect ratio', () => {
+  for (const route of plan.routes) {
+    assert.ok(route.points.length >= 2, `${route.id} lost its polyline`);
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const point of route.points) {
+      assert.ok(Number.isFinite(point.x) && Number.isFinite(point.y), 'non-finite point');
+      assert.ok(Math.abs(point.x) <= 1 + 1e-9, `x out of range: ${point.x}`);
+      assert.ok(Math.abs(point.y) <= 1 + 1e-9, `y out of range: ${point.y}`);
+      minX = Math.min(minX, point.x);
+      maxX = Math.max(maxX, point.x);
+      minY = Math.min(minY, point.y);
+      maxY = Math.max(maxY, point.y);
+    }
+    // Centred on its own midpoint.
+    assert.ok(Math.abs((minX + maxX) / 2) < 1e-9, 'x is not centred');
+    assert.ok(Math.abs((minY + maxY) / 2) < 1e-9, 'y is not centred');
+    // The wider axis touches the box edge, the other keeps its proportion.
+    assert.ok(Math.abs(Math.max(maxX - minX, maxY - minY) - 2) < 1e-9, 'span is not normalised');
+  }
+});
+
+await check('aspect ratio of a route is preserved by the normalisation', () => {
+  const baseLng = 107.6;
+  const baseLat = -6.9;
+  const coordinates = [
+    [baseLng, baseLat, 0],
+    [baseLng + 0.02, baseLat + 0.01, 0],
+    [baseLng + 0.02, baseLat, 0],
+  ];
+  const points = normalizeRouteToUnitBox(coordinates);
+  // The normaliser centres on the polyline midpoint, so the longitude scale
+  // uses that latitude, not the first vertex.
+  const cosLat = Math.cos((((baseLat + (baseLat + 0.01)) / 2) * Math.PI) / 180);
+  const rawRatio = (0.02 * cosLat) / 0.01;
+  const xs = points.map((point) => point.x);
+  const ys = points.map((point) => point.y);
+  const spanX = Math.max(...xs) - Math.min(...xs);
+  const spanY = Math.max(...ys) - Math.min(...ys);
+  assert.ok(Math.abs(spanX / spanY - rawRatio) < 1e-6, `ratio drifted: ${spanX / spanY}`);
+});
+
+await check('degenerate routes collapse to the centre instead of NaN', () => {
+  const same = normalizeRouteToUnitBox([
+    [107.6, -6.9],
+    [107.6, -6.9],
+    [107.6, -6.9],
+  ]);
+  assert.equal(same.length, 3);
+  assert.ok(same.every((point) => point.x === 0 && point.y === 0));
+});
+
+await check('heavy polylines are downsampled and keep both ends', () => {
+  const many = [];
+  for (let index = 0; index < 900; index += 1) {
+    many.push([107.6 + index * 0.00002, -6.9 + Math.sin(index / 12) * 0.0006, 0]);
+  }
+  const heavy = buildYearVideoPlan(
+    [activity({ id: 'heavy', title: 'Panjang', monthIndex: 10, day: 3, km: 60, coordinates: many })],
+    2026,
+  );
+  const route = heavy.routes[0];
+  assert.ok(route.points.length <= YEAR_VIDEO_MAX_ROUTE_POINTS, 'downsample cap ignored');
+  assert.ok(route.points.length >= 2);
+  // First and last vertex match the raw endpoints' relative position.
+  assert.ok(route.points[0].x <= route.points[route.points.length - 1].x + 1e-9);
+});
+
+await check('flags the longest route of the year', () => {
+  assert.equal(plan.longestRouteId, 'r3');
+  assert.equal(plan.longestRouteIndex, 2);
+  assert.equal(plan.routes[plan.longestRouteIndex].distanceKm, 45);
+});
+
+await check('detects the automatic milestone moments in chronological order', () => {
+  assert.deepEqual(
+    plan.milestones.map((milestone) => [milestone.routeIndex, milestone.kind]),
+    [
+      [0, 'first'],
+      [1, 'climb'],
+      [2, 'longest'],
+      [3, 'big'],
+    ],
+  );
+  assert.equal(plan.milestones[2].label, '20 MAR, 45,0 KM');
+  assert.equal(plan.milestones[1].elevationGainM, 900);
+  // Every milestone points at a real route.
+  for (const milestone of plan.milestones) {
+    assert.ok(plan.routes[milestone.routeIndex], 'milestone points outside the route list');
+  }
+});
+
+await check('one milestone per route even when a ride is first and longest', () => {
+  const single = buildYearVideoPlan(
+    [activity({ id: 'only', title: 'Solo', monthIndex: 0, day: 2, km: 30, elevation: 100 })],
+    2026,
+  );
+  assert.equal(single.longestRouteId, 'only');
+  assert.equal(single.milestones.length, 1);
+  assert.equal(single.milestones[0].kind, 'longest');
+});
+
+await check('cumulative counters are monotonic and end on the totals', () => {
+  assert.deepEqual(
+    plan.cumulative.map((entry) => entry.cumulativeKm),
+    [20, 32, 77, 117, 125, 130],
+  );
+  assert.deepEqual(
+    plan.cumulative.map((entry) => entry.cumulativeActivities),
+    [1, 2, 3, 4, 5, 6],
+  );
+  assert.deepEqual(
+    plan.cumulative.map((entry) => entry.monthLabel),
+    ['JAN', 'FEB', 'MAR', 'APR', 'MEI', 'MEI'],
+  );
+  const last = plan.cumulative[plan.cumulative.length - 1];
+  assert.equal(last.cumulativeKm, plan.totals.distanceKm);
+  assert.equal(last.cumulativeActivities, plan.totals.activities);
+  assert.equal(last.cumulativeElevationM, plan.totals.elevationM);
+  assert.equal(plan.totals.elevationM, 1590);
+  assert.ok(Math.abs(plan.totals.hours - 6) < 1e-6);
+  const hours = plan.cumulative.map((entry) => entry.cumulativeHours);
+  for (let index = 1; index < hours.length; index += 1) {
+    assert.ok(hours[index] >= hours[index - 1], 'hours are not cumulative');
+  }
+});
+
+await check('empty year stays safe for the renderer', () => {
+  const empty = buildYearVideoPlan(dataset, 2024);
+  assert.deepEqual(empty.routes, []);
+  assert.deepEqual(empty.milestones, []);
+  assert.deepEqual(empty.cumulative, []);
+  assert.equal(empty.longestRouteId, null);
+  assert.equal(empty.longestRouteIndex, -1);
+  assert.deepEqual(empty.totals, { distanceKm: 0, activities: 0, hours: 0, elevationM: 0 });
+  assert.equal(yearVideoRouteAtProgress(empty, 0.5).index, -1);
+  assert.equal(interpolateYearVideoCumulative(empty, 0.5), null);
+  assert.deepEqual(selectYearVideoGridRoutes(empty, 12), []);
+});
+
+await check('grid selection caps the cells and always keeps the longest route', () => {
+  const cells = selectYearVideoGridRoutes(plan, 4);
+  assert.ok(cells.length <= 4);
+  assert.ok(cells.some((route) => route.id === 'r3'), 'longest route was dropped');
+  const indexes = cells.map((route) => route.index);
+  assert.deepEqual(indexes, [...indexes].sort((a, b) => a - b));
+  // Fewer routes than cells keeps everything.
+  assert.equal(selectYearVideoGridRoutes(plan, 12).length, 6);
+});
+
+await check('clip progress maps onto the chronological route list', () => {
+  const start = yearVideoRouteAtProgress(plan, 0);
+  assert.equal(start.index, 0);
+  assert.equal(start.fraction, 0);
+  assert.equal(start.route.id, 'r1');
+
+  const half = yearVideoRouteAtProgress(plan, 0.5);
+  assert.equal(half.index, 3);
+  assert.ok(Math.abs(half.fraction) < 1e-9);
+  assert.equal(half.route.id, 'r4');
+
+  const end = yearVideoRouteAtProgress(plan, 1);
+  assert.equal(end.index, 5);
+  assert.equal(end.fraction, 1);
+  assert.equal(end.route.id, 'r6');
+
+  // Out-of-range input is clamped instead of overflowing.
+  assert.equal(yearVideoRouteAtProgress(plan, -2).index, 0);
+  assert.equal(yearVideoRouteAtProgress(plan, 4).index, 5);
+});
+
+await check('cumulative counters animate between routes and land on the totals', () => {
+  const start = interpolateYearVideoCumulative(plan, 0);
+  assert.equal(start.cumulativeKm, 0);
+
+  const oneAndHalf = interpolateYearVideoCumulative(plan, (1 + 0.5) / 6);
+  assert.equal(oneAndHalf.monthLabel, 'FEB');
+  assert.equal(oneAndHalf.cumulativeActivities, 1.5);
+  assert.equal(oneAndHalf.cumulativeKm, 26);
+
+  const finish = interpolateYearVideoCumulative(plan, 1);
+  assert.equal(finish.cumulativeKm, plan.totals.distanceKm);
+  assert.equal(finish.cumulativeActivities, plan.totals.activities);
+  assert.equal(finish.cumulativeElevationM, plan.totals.elevationM);
+});
+
+await check('a route without a stored distance falls back to its polyline length', () => {
+  const coordinates = routeCoordinates(107.6, -6.9, 10);
+  const noDistance = buildYearVideoPlan(
+    [
+      {
+        ...activity({ id: 'no-distance', title: 'Tanpa Jarak', monthIndex: 1, day: 1, km: 0 }),
+        distanceMeters: 0,
+        coordinates,
+      },
+    ],
+    2026,
+  );
+  assert.ok(noDistance.routes[0].distanceKm > 0, 'polyline distance was not derived');
+});
+
+await rm(tempDir, { recursive: true, force: true });
+
+for (const line of results) console.log(line);
+console.log(process.exitCode ? 'Year video plan tests FAILED' : 'Year video plan tests passed');
