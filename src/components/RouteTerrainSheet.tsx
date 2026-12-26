@@ -12,6 +12,8 @@ import {
   type RoadConditions,
   type SurfaceBucket,
 } from '@/lib/routeAnalysis';
+import { detectClimbsFromSamples } from '@/lib/climbDetection';
+import ClimbList from '@/components/ClimbList';
 
 const GRADIENT_COLORS: Record<GradientBucket['key'], string> = {
   flat: 'bg-emerald-400',
@@ -42,6 +44,8 @@ function formatPercent(value: number): string {
 
 export default function RouteTerrainSheet({ coordinates, activityType, onClose }: Props) {
   const analysis = useMemo(() => analyzeRouteGradient(coordinates), [coordinates]);
+  // Reuses the gradient samples already computed for the summary above.
+  const climbs = useMemo(() => detectClimbsFromSamples(analysis.samples), [analysis]);
   const [conditions, setConditions] = useState<RoadConditions | null>(null);
   const [loadingConditions, setLoadingConditions] = useState(true);
 
@@ -141,6 +145,13 @@ export default function RouteTerrainSheet({ coordinates, activityType, onClose }
           <TerrainProfileChart
             samples={analysis.samples}
             totalDistanceMeters={analysis.totalDistanceMeters}
+          />
+        </section>
+
+        <section className="mt-4">
+          <ClimbList
+            climbs={climbs}
+            emptyNote="Tidak ada tanjakan signifikan (≥ 350 m, ≥ 3%) di rute ini."
           />
         </section>
 

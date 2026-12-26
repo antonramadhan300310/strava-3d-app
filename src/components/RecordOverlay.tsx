@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Bike,
   CheckCircle2,
@@ -24,11 +24,13 @@ import {
 import type { ActivityRecorderState } from '@/hooks/useActivityRecorder';
 import { useGuideProgress, type GuideProgressState } from '@/hooks/useGuideProgress';
 import type { ActivityRecord } from '@/lib/activity';
-import { formatGuideDistance, type GuideRoute } from '@/lib/guideRoute';
+import { detectClimbs, getLiveClimbState, type LiveClimbState } from '@/lib/climbDetection';
+import { formatGuideDistance, guideRouteToLngLatEle, type GuideRoute } from '@/lib/guideRoute';
 import { formatDuration } from '@/lib/metrics';
 import { isRouteVoiceMuted, setRouteVoiceMuted } from '@/lib/routeVoice';
 import { RPE_SCALE, rpeLabel } from '@/lib/powerAndEffort';
 import type { ActivityType } from '@/lib/valhalla';
+import ClimbProBanner from '@/components/ClimbProBanner';
 import SavedRouteSheet from '@/components/SavedRouteSheet';
 import { HikeWaypointCaptureSheet, HikeWaypointQuickList } from '@/components/HikeWaypointSheet';
 import WaypointList from '@/components/WaypointList';
@@ -47,6 +49,8 @@ const ACTIVITY_LABELS: { key: ActivityType; label: string }[] = [
   { key: 'walking', label: 'Walking' },
   { key: 'hike', label: 'Hike' },
 ];
+
+const NO_CLIMB_STATE: LiveClimbState = { status: 'none' };
 
 const ACTIVITY_NAMES: Record<ActivityType, string> = {
   cycling: 'Bersepeda',
@@ -114,6 +118,20 @@ export default function RecordOverlay({
     recorder.livePosition,
     guiding,
     !voiceMuted,
+  );
+
+  // ClimbPro: the climbs are derived once per guide route, and the live state is
+  // an O(#climbs) scan of the current along-route distance, so no extra timers.
+  const climbs = useMemo(
+    () => (guideRoute ? detectClimbs(guideRouteToLngLatEle(guideRoute.coordinates)) : []),
+    [guideRoute],
+  );
+  const liveClimb = useMemo(
+    () =>
+      guiding && guideProgress && climbs.length > 0
+        ? getLiveClimbState(climbs, guideProgress.alongMeters)
+        : NO_CLIMB_STATE,
+    [climbs, guiding, guideProgress],
   );
 
   // A transient confirmation, e.g. after a pin is saved or the GPS has no fix.
@@ -259,6 +277,8 @@ export default function RecordOverlay({
       )}
 
       <div className="absolute inset-x-0 bottom-0 flex flex-col gap-2 px-3 pb-[calc(env(safe-area-inset-bottom)+5.5rem)]">
+        {liveClimb.status !== 'none' && <ClimbProBanner state={liveClimb} />}
+
         {recorder.gpsError && (
           <p
             className="mx-auto max-w-md rounded-xl bg-rose-500/95 px-3 py-2 text-center text-xs font-medium text-white shadow-lg"

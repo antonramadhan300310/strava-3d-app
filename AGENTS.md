@@ -297,6 +297,32 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   `flyoverExporter.ts` paints the same pill onto the video canvas at the cover-scaled
   position (`720×1280` design space, HUD-safe), so Feed/Story exports match the preview.
   Tests: `npm run test:milestones`.
+- `src/lib/climbDetection.ts` + `src/components/ClimbList.tsx` + `src/components/ClimbProBanner.tsx`
+  — **Tahap 2: ClimbPro (cat 1–4 / HC)**. `detectClimbs(coordinates)` reuses
+  `analyzeRouteGradient`'s 45 m samples (pure, DOM-free): an interval belongs to a climb body at
+  `grade >= 2%` (`CLIMB_BODY_MIN_GRADE_PERCENT`), a flat/descending dip shorter than
+  `CLIMB_MAX_GAP_METERS` (150 m) is folded back in so one hill is never split, and a run is kept
+  only with `lengthM >= 350`, `avgGradePercent >= 3` and `elevationGainM >= 25`. Each
+  `ClimbSegment` carries `index`/`id`, `startDistanceM`/`endDistanceM`/`lengthM`,
+  `startElevationM`/`endElevationM`/`elevationGainM` (net, so `avgGrade × length / 100` holds),
+  `avgGradePercent`, `maxGradePercent`, `score` (`lengthKm × avgGrade`) and a
+  `category`/`tier`/`color` from `CLIMB_CATEGORY_META` (HC rose → Cat 3 lime → `Tanjakan` slate;
+  thresholds in `CLIMB_CATEGORY_THRESHOLDS`, HC ≥ 100, Cat 1 ≥ 70, Cat 2 ≥ 45, Cat 3 ≥ 20,
+  Cat 4 ≥ 10). `detectClimbsFromSamples` lets `RouteTerrainSheet` reuse the samples it already
+  computed. `getLiveClimbState(climbs, alongMeters)` returns `active` (remaining distance,
+  remaining elevation, 0–1 progress), `upcoming` within `CLIMB_UPCOMING_METERS` (500 m) or
+  `none` (climbs must be ordered). Formatters `formatClimbKmRange` (`KM 4,2 – 6,1`),
+  `formatClimbLength`, `formatClimbGain` (`+135 m`), `formatClimbGradient`
+  (`7,1% • Maks 12%`), `formatClimbAvgGrade`, `formatClimbRemainingDistance` and
+  `climbGradeColor` keep the list and the banner identical. `ClimbList` renders the
+  **Daftar Tanjakan** (badge + KM range + length + gain + gradient) in `RouteTerrainSheet`
+  (planned routes, with an empty note) and under the `ElevationChart` in `ActivityDetail`
+  (hidden when the track is flat). `RecordOverlay` derives the climbs from the active
+  `GuideRoute` (its `LatLng` now carries an optional elevation, see `guideRouteToLngLatEle`) and
+  shows `ClimbProBanner` above the record controls while guiding: an `upcoming` one-liner or an
+  `active` card with the category badge, a lime gradient progress bar and Sisa Jarak / Sisa
+  Elevasi / Gradien Rata-rata. `status: 'none'` renders nothing, so the banner disappears on the
+  descent. OTA-safe: JS/TS only. Tests: `npm run test:climb`.
 - `src/lib/hikeWaypoints.ts` + `src/lib/waypointMarker.ts` + `src/components/HikeWaypointSheet.tsx`
   + `src/components/WaypointList.tsx` + `src/components/WaypointOverlayCard.tsx` — **Tandai Pos**
   for Mode Hike. `HikeWaypoint` (`id`, `name`, `category` `pos|water|camp|summit|basecamp`, `lat`,
@@ -677,6 +703,7 @@ npm run test:hudspeed       # HUD speedometer on Live Record: cleanup cadence, a
 npm run test:mapstyle       # Esri satellite hybrid, MapTiler URLs, cached/offline style, road/hike paint (scripts/map-style.test.mjs)
 npm run test:icons          # launcher PNGs: A present/centred/unclipped, no anydpi bitmap, monochrome parity (scripts/android-icons.test.mjs)
 npm run test:milestones     # adaptive km intervals, polyline interpolation, pop-up spring/fade, safe area (scripts/route-milestones.test.mjs)
+npm run test:climb          # climb segmentation, gap merging, categories, live ClimbPro state (scripts/climb-detection.test.mjs)
 npm run test:notifications  # workout reminder schedule + FCM payload/token helpers (scripts/notification-push.test.mjs)
 npm run test:manifest       # Android 13/14 manifest merge, google-services gating, CI secret injection (scripts/android-manifest.test.mjs)
 node scripts/hike-waypoints.test.mjs  # pos numbering, parse/fallback, flyover overlay timing
@@ -764,6 +791,13 @@ The product/technical documentation lives in `docs/` and is kept in sync with `m
 
 Recently shipped and stable on `main`:
 
+- **Tahap 2: Deteksi Segmen Tanjakan (Cat 1–4 / HC) & ClimbPro Live** — `src/lib/climbDetection.ts`
+  scores every significant climb from the existing `routeAnalysis` samples (≥ 350 m, ≥ 3%, ≥ 25 m
+  gain, dips < 150 m merged), classifies it (`Tanjakan` → `Cat 4` → … → `HC`) and powers
+  `getLiveClimbState` (`upcoming` ≤ 500 m, `active` with remaining distance/elevation). The
+  **Daftar Tanjakan** (`ClimbList`) sits in `RouteTerrainSheet` and under `ActivityDetail`'s
+  elevation chart, and the `ClimbProBanner` rides above the Record controls while a `GuideRoute`
+  is guiding. OTA-safe: JS/TS only. Tests: `npm run test:climb`.
 - **Auto-Magic (Smart Highlight + Adaptive HUD) untuk Video HUD Hybrid** —
   `src/lib/hudHighlights.ts` picks the best 15–20 s moment from speed/acceleration, grade,
   "Tandai Pos" crossings and altitude peaks while penalising standing still, with

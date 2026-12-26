@@ -1,9 +1,13 @@
 import type { ActivityRecord } from './activity';
 import { haversineMeters } from './routePlannerEngine';
-import type { LngLat } from './polyline';
+import type { LngLat, LngLatEle } from './polyline';
 
-/** Guide polylines are stored latitude-first, matching the Follow Route spec. */
-export type LatLng = [number, number];
+/**
+ * Guide polylines are stored latitude-first, matching the Follow Route spec.
+ * The optional third element carries elevation so ClimbPro can score the route
+ * without a second lookup.
+ */
+export type LatLng = [number, number, number?];
 
 export type GuideRoute = {
   id: string | number;
@@ -29,9 +33,9 @@ export type GuideProgress = {
 const METERS_PER_DEGREE_LAT = 110574;
 
 export function toGuideRoute(activity: ActivityRecord): GuideRoute | null {
-  const coordinates = activity.coordinates
+  const coordinates: LatLng[] = activity.coordinates
     .filter(([lng, lat]) => Number.isFinite(lng) && Number.isFinite(lat))
-    .map(([lng, lat]) => [lat, lng] as LatLng);
+    .map(([lng, lat, ele]) => [lat, lng, Number.isFinite(ele) ? ele : 0]);
   if (coordinates.length < 2) return null;
 
   return {
@@ -47,6 +51,16 @@ export function guideToLngLat(coordinates: LatLng[]): LngLat[] {
   return coordinates
     .filter(([lat, lng]) => Number.isFinite(lat) && Number.isFinite(lng))
     .map(([lat, lng]) => [lng, lat]);
+}
+
+/** `[lng, lat, ele]` view of the guide polyline, used by the climb engine. */
+export function guideRouteToLngLatEle(coordinates: LatLng[]): LngLatEle[] {
+  return coordinates
+    .filter(([lat, lng]) => Number.isFinite(lat) && Number.isFinite(lng))
+    .map(
+      ([lat, lng, ele]) =>
+        [lng, lat, typeof ele === 'number' && Number.isFinite(ele) ? ele : 0] as LngLatEle,
+    );
 }
 
 /** Metres per degree of longitude at a given latitude. */
