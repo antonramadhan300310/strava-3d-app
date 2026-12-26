@@ -15,6 +15,12 @@ import {
 import type { LngLatEle } from './polyline';
 import { drawRouteEndpointBadge } from './routeEndpoints';
 import { normalizeActivityType, type ActivityType } from './valhalla';
+import {
+  formatYearDistanceKm,
+  formatYearDuration,
+  formatYearElevationM,
+  type YearSummary,
+} from './yearSummary';
 
 /**
  * `poster` is the framed 3D map poster and `sticker` the transparent sticker
@@ -1216,4 +1222,239 @@ function wrapText(
   }
 
   return lines;
+}
+
+/* ------------------------------------------------------- year in sport card */
+
+/** ALLMOVA lime for the recap card. */
+const YEAR_ACCENT = '#A3E635';
+
+export type YearSummaryCardInput = {
+  summary: YearSummary;
+  /** Story by default because a year recap reads best vertically. */
+  size?: ShareSizeKey;
+};
+
+export function yearSummaryCardFileName(year: number, size: ShareSizeKey): string {
+  const stamp = Date.now().toString(36);
+  return `allmova-year-in-sport-${year}-${size}-${stamp}.png`;
+}
+
+/** Dark modern poster recap: one hero distance, monthly bars and the records. */
+export function renderYearSummaryCard(input: YearSummaryCardInput): HTMLCanvasElement {
+  const { width, height } = SHARE_SIZES[input.size ?? 'story'];
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return canvas;
+
+  drawYearSummary(ctx, input.summary, width, height);
+  drawWatermark(ctx, width, height);
+  return canvas;
+}
+
+function drawYearSummary(
+  ctx: CanvasRenderingContext2D,
+  summary: YearSummary,
+  width: number,
+  height: number,
+) {
+  ctx.fillStyle = INK;
+  ctx.fillRect(0, 0, width, height);
+
+  const glow = ctx.createRadialGradient(
+    width * 0.5,
+    height * 0.28,
+    40,
+    width * 0.5,
+    height * 0.28,
+    width * 0.95,
+  );
+  glow.addColorStop(0, 'rgba(163,230,53,0.16)');
+  glow.addColorStop(0.5, 'rgba(30,46,22,0.24)');
+  glow.addColorStop(1, 'rgba(13,17,18,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, width, height);
+
+  const margin = MARGIN;
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  ctx.font = font(30, 800);
+  ctx.fillStyle = YEAR_ACCENT;
+  ctx.fillText('ALLMOVA • YEAR IN SPORT', margin, height * 0.07);
+
+  ctx.font = font(120, 800);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(String(summary.year), margin, height * 0.17);
+
+  ctx.font = font(28, 700);
+  ctx.fillStyle = 'rgba(163,230,53,0.9)';
+  ctx.fillText('TOTAL JARAK', margin, height * 0.255);
+
+  const distanceText = formatYearDistanceKm(summary.totalDistanceKm);
+  const distanceSize = fitFontSize(ctx, distanceText, width - margin * 2 - 150, 150, 800, 60);
+  ctx.font = font(distanceSize, 800);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(distanceText, margin, height * 0.375);
+  const distanceWidth = ctx.measureText(distanceText).width;
+
+  ctx.font = font(40, 800);
+  ctx.fillStyle = YEAR_ACCENT;
+  ctx.fillText('KM', margin + distanceWidth + 18, height * 0.375 - 6);
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(margin, height * 0.415);
+  ctx.lineTo(width - margin, height * 0.415);
+  ctx.stroke();
+
+  const stats = [
+    { label: 'ELEVASI', value: `${formatYearElevationM(summary.totalElevationGainM)} M` },
+    { label: 'WAKTU', value: formatYearDuration(summary.totalMovingTimeSec) },
+    { label: 'AKTIVITAS', value: String(summary.totalActivities) },
+  ];
+  const columnWidth = (width - margin * 2) / stats.length;
+  stats.forEach((stat, index) => {
+    const x = margin + columnWidth * index;
+    ctx.textAlign = 'left';
+    ctx.font = font(22, 700);
+    ctx.fillStyle = 'rgba(148,163,184,0.95)';
+    ctx.fillText(stat.label, x, height * 0.46);
+    ctx.font = font(fitFontSize(ctx, stat.value, columnWidth - 24, 40, 800, 22), 800);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText(stat.value, x, height * 0.5);
+  });
+
+  ctx.textAlign = 'left';
+  ctx.font = font(24, 700);
+  ctx.fillStyle = 'rgba(148,163,184,0.95)';
+  ctx.fillText('JARAK PER BULAN', margin, height * 0.565);
+
+  const best = summary.records.bestMonth;
+  if (best) {
+    ctx.textAlign = 'right';
+    ctx.fillStyle = YEAR_ACCENT;
+    ctx.fillText(
+      `BEST • ${best.label} ${formatYearDistanceKm(best.distanceKm)} KM`,
+      width - margin,
+      height * 0.565,
+    );
+  }
+
+  drawYearBars(
+    ctx,
+    summary,
+    best?.monthIndex ?? -1,
+    {
+      x: margin,
+      y: height * 0.6,
+      width: width - margin * 2,
+      height: height * 0.12,
+    },
+    height * 0.745,
+  );
+
+  drawYearHighlights(ctx, summary, width, height, margin);
+}
+
+function drawYearBars(
+  ctx: CanvasRenderingContext2D,
+  summary: YearSummary,
+  bestIndex: number,
+  box: { x: number; y: number; width: number; height: number },
+  labelY: number,
+) {
+  const bars = summary.monthlyBars;
+  if (bars.length === 0) return;
+
+  const max = Math.max(...bars.map((bar) => bar.distanceKm), 1);
+  const slot = box.width / bars.length;
+  const barWidth = slot * 0.52;
+
+  ctx.save();
+  ctx.textAlign = 'center';
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(box.x, box.y + box.height);
+  ctx.lineTo(box.x + box.width, box.y + box.height);
+  ctx.stroke();
+
+  bars.forEach((bar, index) => {
+    const x = box.x + slot * index + (slot - barWidth) / 2;
+    const ratio = bar.distanceKm > 0 ? bar.distanceKm / max : 0;
+    const barHeight = bar.distanceKm > 0 ? Math.max(8, ratio * box.height) : 4;
+    const y = box.y + box.height - barHeight;
+    const isBest = index === bestIndex;
+
+    ctx.fillStyle = isBest ? YEAR_ACCENT : 'rgba(163,230,53,0.24)';
+    roundedRect(ctx, x, y, barWidth, barHeight, Math.min(8, barWidth / 2));
+    ctx.fill();
+
+    ctx.font = font(18, isBest ? 800 : 600);
+    ctx.fillStyle = isBest ? YEAR_ACCENT : 'rgba(148,163,184,0.9)';
+    ctx.fillText(bar.label, box.x + slot * index + slot / 2, labelY);
+  });
+
+  ctx.restore();
+}
+
+function drawYearHighlights(
+  ctx: CanvasRenderingContext2D,
+  summary: YearSummary,
+  width: number,
+  height: number,
+  margin: number,
+) {
+  const top = height * 0.785;
+  const cardHeight = height * 0.1;
+  const gap = 24;
+  const cardWidth = (width - margin * 2 - gap) / 2;
+  const longest = summary.records.longestActivity;
+  const topSport = summary.topSport;
+
+  const cards = [
+    {
+      label: 'OLAHRAGA UTAMA',
+      value: topSport?.label ?? '—',
+      sub: topSport
+        ? `${topSport.percent}% • ${formatYearDistanceKm(topSport.distanceKm)} KM`
+        : 'Belum ada aktivitas',
+    },
+    {
+      label: 'REKOR TERJAUH',
+      value: longest ? `${formatYearDistanceKm(longest.distanceKm)} KM` : '—',
+      sub: longest?.title ?? 'Belum ada aktivitas',
+    },
+  ];
+
+  ctx.save();
+  cards.forEach((card, index) => {
+    const x = margin + (cardWidth + gap) * index;
+    roundedRect(ctx, x, top, cardWidth, cardHeight, 22);
+    ctx.fillStyle = 'rgba(163,230,53,0.09)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(163,230,53,0.32)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.font = font(20, 700);
+    ctx.fillStyle = 'rgba(163,230,53,0.9)';
+    ctx.fillText(card.label, x + 24, top + cardHeight * 0.3);
+
+    ctx.font = font(fitFontSize(ctx, card.value, cardWidth - 48, 40, 800, 22), 800);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText(card.value, x + 24, top + cardHeight * 0.64);
+
+    ctx.font = font(20, 600);
+    ctx.fillStyle = 'rgba(148,163,184,0.95)';
+    ctx.fillText(wrapText(ctx, card.sub, cardWidth - 48, 1)[0] ?? card.sub, x + 24, top + cardHeight * 0.9);
+  });
+  ctx.restore();
 }

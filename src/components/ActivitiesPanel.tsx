@@ -296,6 +296,7 @@ export default function ActivitiesPanel({
               activities={activities.activities}
               goals={goals}
               onOpen={onOpen}
+              onNotice={onNotice}
             />
           )
         ) : (
