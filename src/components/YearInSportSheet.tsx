@@ -1,9 +1,11 @@
 'use client';
 
 import { useCallback, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   CalendarDays,
+  Clapperboard,
   Clock,
   Download,
   Flame,
@@ -120,29 +122,68 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
     }
   }, [busy, hasActivities, onNotice, sizeKey, summary]);
 
-  return (
+  const handleVideo = useCallback(() => {
+    if (!hasActivities) return;
+    if (!isPro) {
+      onNotice?.('Video Rekap Tahunan khusus Pro.');
+      return;
+    }
+    setVideoOpen(true);
+  }, [hasActivities, isPro, onNotice]);
+
+  const content = (
     <div className="fixed inset-0 z-[85] flex flex-col bg-[#0D1112]/97 backdrop-blur">
-      <header className="flex shrink-0 items-center justify-between gap-3 px-4 pb-2 pt-[calc(env(safe-area-inset-top)+0.75rem)]">
-        <div className="flex items-center gap-2">
+      <header className="flex shrink-0 items-center justify-between gap-2 px-4 pb-2 pt-[calc(env(safe-area-inset-top)+0.75rem)]">
+        <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             onClick={onClose}
             aria-label="Tutup rekap tahunan"
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-[#151B1D] text-slate-300 active:scale-95"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/15 bg-[#151B1D] text-slate-300 active:scale-95"
           >
             <ArrowLeft size={18} />
           </button>
-          <div>
-            <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#A3E635]">
+          <div className="min-w-0">
+            <p className="truncate text-[10px] font-bold uppercase tracking-[0.18em] text-[#A3E635]">
               Year in Sport
             </p>
-            <p className="text-[11px] text-slate-400">Rekap tahunan ALLMOVA</p>
+            <p className="truncate text-[11px] text-slate-400">Rekap tahunan</p>
           </div>
         </div>
-        <AllmovaLogo variant="compact" className="h-5 w-auto opacity-90" />
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleVideo}
+            disabled={!hasActivities}
+            aria-label="Buat video rekap tahunan"
+            className="flex h-9 items-center gap-1 rounded-full border border-[#A3E635]/45 bg-[#A3E635]/10 px-2.5 text-[11px] font-bold text-[#A3E635] transition active:scale-95 disabled:opacity-40"
+          >
+            <Clapperboard size={14} />
+            <span className="hidden min-[360px]:inline">Video</span>
+            {!isPro && (
+              <span className="rounded-full border border-[#A3E635]/40 px-1 text-[8px] font-bold leading-3">
+                PRO
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleShare()}
+            disabled={busy !== null || !hasActivities}
+            aria-label="Bagikan kartu rekap tahunan"
+            className="flex h-9 items-center gap-1 rounded-full bg-[#A3E635] px-2.5 text-[11px] font-bold text-[#0D1112] shadow-lg shadow-[#A3E635]/20 transition active:scale-95 disabled:opacity-40"
+          >
+            {busy === 'share' ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <Share2 size={14} />
+            )}
+            <span className="hidden min-[360px]:inline">Bagikan</span>
+          </button>
+        </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto overscroll-contain px-4 pb-4">
+      <div className="flex-1 overflow-y-auto overscroll-contain px-4 pb-[calc(5rem+env(safe-area-inset-bottom))]">
         {availableYears.length > 1 && (
           <div className="-mx-1 mb-2.5 flex gap-1.5 overflow-x-auto px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {availableYears.map((year) => {
@@ -166,10 +207,58 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
           </div>
         )}
 
-        <section className="rounded-3xl border border-[#A3E635]/25 bg-gradient-to-br from-[#151B1D] via-[#151B1D] to-[#1E2E16]/45 p-4 shadow-xl">
-          <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#A3E635]">
-            Rekap {activeYear}
+        <div className="mb-2.5 flex items-center justify-between gap-2 rounded-2xl border border-white/10 bg-[#151B1D]/70 px-2.5 py-1.5">
+          <div
+            role="group"
+            aria-label="Ukuran kartu rekap"
+            className="flex shrink-0 gap-0.5 rounded-full border border-white/10 bg-[#0D1112]/80 p-0.5"
+          >
+            {SIZE_KEYS.map((key) => {
+              const selected = key === sizeKey;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => setSizeKey(key)}
+                  className={`whitespace-nowrap rounded-full px-2.5 py-1 text-[10px] font-bold transition ${
+                    selected ? 'bg-[#A3E635] text-[#0D1112]' : 'text-slate-300 active:bg-[#1E2E16]'
+                  }`}
+                >
+                  {SHARE_SIZE_LABELS[key]}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleSave()}
+            disabled={busy !== null || !hasActivities}
+            aria-label="Simpan kartu rekap ke galeri"
+            className="flex h-8 shrink-0 items-center gap-1 rounded-full border border-white/15 px-2.5 text-[11px] font-semibold text-slate-200 transition active:scale-95 disabled:opacity-40"
+          >
+            {busy === 'save' ? (
+              <Loader2 size={13} className="animate-spin" />
+            ) : (
+              <Download size={13} />
+            )}
+            Simpan
+          </button>
+        </div>
+
+        {error && (
+          <p className="mb-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-center text-[10px] text-rose-300">
+            {error}
           </p>
+        )}
+
+        <section className="rounded-3xl border border-[#A3E635]/25 bg-gradient-to-br from-[#151B1D] via-[#151B1D] to-[#1E2E16]/45 p-4 shadow-xl">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#A3E635]">
+              Rekap {activeYear}
+            </p>
+            <AllmovaLogo variant="compact" className="h-4 w-auto shrink-0 opacity-70" />
+          </div>
           <div className="mt-2 flex items-end justify-between gap-2">
             <div className="min-w-0">
               <p className="text-[10px] uppercase tracking-wide text-slate-400">Total Jarak</p>
@@ -335,78 +424,6 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
         )}
       </div>
 
-      <div className="shrink-0 border-t border-white/10 bg-[#0D1112]/95 px-4 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-2">
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
-            Ukuran kartu
-          </span>
-          <div className="flex gap-1 rounded-full border border-white/10 bg-[#151B1D]/90 p-1">
-            {SIZE_KEYS.map((key) => {
-              const selected = key === sizeKey;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => setSizeKey(key)}
-                  className={`rounded-full px-3 py-1 text-[10px] font-bold transition ${
-                    selected ? 'bg-[#A3E635] text-[#0D1112]' : 'text-slate-300 active:bg-[#1E2E16]'
-                  }`}
-                >
-                  {SHARE_SIZE_LABELS[key]}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => void handleSave()}
-            disabled={busy !== null || !hasActivities}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/15 py-2.5 text-xs font-semibold text-slate-200 transition active:scale-[0.98] disabled:opacity-40"
-          >
-            {busy === 'save' ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
-            Simpan ke Galeri
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleShare()}
-            disabled={busy !== null || !hasActivities}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#A3E635] py-2.5 text-xs font-bold text-[#0D1112] shadow transition active:scale-[0.98] disabled:opacity-40"
-          >
-            {busy === 'share' ? <Loader2 size={15} className="animate-spin" /> : <Share2 size={15} />}
-            Bagikan Rekap
-          </button>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => {
-            if (!isPro) {
-              onNotice?.('Video Rekap Tahunan khusus Pro.');
-              return;
-            }
-            setVideoOpen(true);
-          }}
-          disabled={!hasActivities}
-          className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-[#A3E635]/45 bg-[#A3E635]/10 py-2.5 text-xs font-bold text-[#A3E635] transition active:scale-[0.98] disabled:opacity-40"
-        >
-          🎬 Buat Video Rekap
-          <span className="rounded-full border border-[#A3E635]/40 px-1.5 py-0.5 text-[8px] font-bold text-[#A3E635]">
-            PRO
-          </span>
-        </button>
-
-        {error && <p className="mt-1.5 text-center text-[10px] text-rose-400">{error}</p>}
-        {!hasActivities && (
-          <p className="mt-1.5 text-center text-[10px] text-slate-500">
-            Belum ada aktivitas di tahun ini untuk dibagikan.
-          </p>
-        )}
-      </div>
-
       {videoOpen && (
         <YearInSportVideoSheet
           activities={activities}
@@ -417,6 +434,8 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
       )}
     </div>
   );
+
+  return createPortal(content, document.body);
 }
 
 function HeroStat({
