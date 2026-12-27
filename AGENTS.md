@@ -427,20 +427,26 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   — **Video Rekap Tahunan (Year in Sport video)**. `yearVideoPlan.ts` is pure/DOM-free:
   `buildYearVideoPlan(activities, year)` keeps only recorded activities of the year with ≥ 2
   coordinates, sorts them chronologically, downsamples each polyline to
-  `YEAR_VIDEO_MAX_ROUTE_POINTS` (72) and normalises every route into the relative box `[-1, 1]`
+  `YEAR_VIDEO_MAX_ROUTE_POINTS` (140) and normalises every route into the relative box `[-1, 1]`
   (centred on the route's midpoint, aspect preserved by one shared scale factor) so grid cells and
   the stacked editorial canvas both stay tidy; it also exposes `longestRouteId`/`longestRouteIndex`,
   the automatic `milestones` (`longest` → `climb` → `big` → `first`, one per route, label
   `30 AGU, 30,0 KM`), per-index `cumulative` counters and the animation helpers
-  `yearVideoRouteAtProgress`, `interpolateYearVideoCumulative`, `selectYearVideoGridRoutes`.
+  `yearVideoRouteAtProgress`, `interpolateYearVideoCumulative`, `selectYearVideoGridRoutes`,
+  `editorialPerspective` and `buildEditorialFrames` (the virtual `z` of every route: far
+  `z > 1` faint/small at the back of the web, active `z ≈ 1` sharp, passed `z < 1` zooming
+  past the camera, and the finale settle where the whole stack is pulled back and tilted).
   `yearVideoExporter.ts` renders 720×1280 @ 30 fps through
   `renderYearVideoFrame(ctx, width, height, progress, config)` (the sheet preview and
   `exportYearVideoMp4` call the same function, so they cannot drift): template **Route Grid**
   (12 s — liquid year fill via `ctx.clip()` over a wave path, running total KM, top/bottom bands of
   the rider's own mini-routes with the longest in a second accent, then the activity/hour/elevation
-  stats and a clean finale) and **Editorial Journey** (15 s — chronological routes stacking into a
-  pseudo-depth web, running month top-right, cumulative counters below with milestone titles, closing
-  on a zoom-out with the longest route lit). Route Grid backgrounds are gallery video
+  stats and a clean finale) and **Editorial Journey** (15 s — chronological routes driving a
+  3D Z-depth ink web: far routes small/faint behind, the active one sharp with a soft glow and a
+  solid ink head dot, finished ones blurred past the camera; the header is the monospace year plus
+  the running month, or the longest ride `22 NOV, 20,4 KM` in the finale, over a left-aligned
+  hero KM + `km` unit and three monospace stat columns, closing on a zoom-out that relights the
+  longest route). Route Grid backgrounds are gallery video
   (`mp4box` demux → `VideoDecoder` → cover-fit canvas, AAC/Opus passed through with
   `addAudioChunkRaw`, `<video>`+seek silent fallback), gallery photo, or the dark ALLMOVA gradient;
   accents Lime/Sunset/White; editorial themes Cream/Dark. The sheet (`fixed z-[95]`, stages

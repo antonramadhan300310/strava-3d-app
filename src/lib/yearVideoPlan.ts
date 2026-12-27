@@ -16,8 +16,12 @@
 import type { ActivityRecord } from './activity';
 import type { ActivityType } from './valhalla';
 
-/** Heaviest polyline the renderer receives; 30 fps stays light in a WebView. */
-export const YEAR_VIDEO_MAX_ROUTE_POINTS = 72;
+/**
+ * Heaviest polyline the renderer receives. 140 vertices keep the smooth
+ * `quadraticCurveTo` pass in the editorial template truthful while 30 fps stays
+ * light in a WebView.
+ */
+export const YEAR_VIDEO_MAX_ROUTE_POINTS = 140;
 /** Milestones worth a title card; more than this and the clip gets noisy. */
 export const YEAR_VIDEO_MILESTONE_MAX = 5;
 /** A second ride this close to the longest one is still a "big day". */
@@ -38,6 +42,22 @@ export const YEAR_VIDEO_MONTHS_UPPER = [
   'DES',
 ] as const;
 
+/** Title-case month names for the editorial header (`22 Nov`). */
+export const YEAR_VIDEO_MONTHS_TITLE = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+] as const;
+
 /** Relative route space: `x` east, `y` north, both inside `[-1, 1]`. */
 export type YearVideoPoint = { x: number; y: number };
 
@@ -53,6 +73,8 @@ export type YearVideoRoute = {
   monthLabel: string;
   /** `30 AGU`, already uppercase for the editorial corner. */
   dayLabel: string;
+  /** `30 Agu`, title-case for the editorial milestone row. */
+  dayTitle: string;
   /** `30 AGU, 30,0 KM`. */
   label: string;
   distanceKm: number;
@@ -121,6 +143,11 @@ export function formatYearVideoKm(km: number): string {
 export function formatYearVideoDayLabel(date: Date): string {
   const day = String(date.getDate()).padStart(2, '0');
   return `${day} ${YEAR_VIDEO_MONTHS_UPPER[date.getMonth()]}`;
+}
+
+/** `22 Nov` — title-case day used by the editorial milestone row. */
+export function formatYearVideoDayTitle(date: Date): string {
+  return `${date.getDate()} ${YEAR_VIDEO_MONTHS_TITLE[date.getMonth()]}`;
 }
 
 /** `30 AGU, 30,0 KM` — the mileage tag under a mini route and a milestone. */
@@ -263,6 +290,7 @@ function toRoute(candidate: Candidate, index: number): YearVideoRoute {
     monthIndex: date.getMonth(),
     monthLabel: YEAR_VIDEO_MONTHS_UPPER[date.getMonth()],
     dayLabel,
+    dayTitle: formatYearVideoDayTitle(date),
     label: formatYearVideoRouteLabel(date, distanceKm),
     distanceKm,
     elevationGainM: Math.max(0, round(finiteOrNull(activity.elevationGain) ?? 0, 0)),
@@ -455,4 +483,151 @@ export function interpolateYearVideoCumulative(
       lerp(previous?.cumulativeElevationM ?? 0, current.cumulativeElevationM),
     ),
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Editorial Journey depth model                                              */
+/* -------------------------------------------------------------------------- */
+
+/** Share of the clip that lays the routes down before the finale zoom-out. */
+export const EDITORIAL_GATHER_END = 0.75;
+/** Most recent routes kept in the pseudo-depth web; older ones fall away. */
+export const EDITORIAL_STACK_MAX = 40;
+/** Depth of the camera plane; `1` is sharp, `> 1` is behind, `< 1` has passed. */
+export const EDITORIAL_CAMERA_DEPTH = 1;
+/** Farthest depth a not-yet-active route recedes to (the back of the web). */
+export const EDITORIAL_FAR_DEPTH = 2.8;
+/** Closest depth a passed route reaches before it is off-frame and invisible. */
+export const EDITORIAL_NEAR_DEPTH = 0.16;
+
+const EDITORIAL_HORIZON_RATIO = 0.22;
+const EDITORIAL_CAMERA_PULLBACK = 0.18;
+const EDITORIAL_SETTLE_DEPTH = 3.6;
+const EDITORIAL_SETTLE_STEP = 0.5;
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+
+function smoothstep01(edge0: number, edge1: number, value: number): number {
+  if (edge1 <= edge0) return value >= edge1 ? 1 : 0;
+  const t = clamp01((value - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
+function mix(from: number, to: number, amount: number): number {
+  return from + (to - from) * amount;
+}
+
+/**
+ * One route of the 3D web. `depth` is the virtual Z fed to the renderer so the
+ * editor can read the perspective the same way the canvas does.
+ */
+export type YearVideoEditorialFrame = {
+  index: number;
+  /** Virtual Z: `1` at the camera plane, `> 1` behind it, `< 1` flown past. */
+  depth: number;
+  /** Radius multiplier: `1 / depth` on the camera plane, pulled back in the finale. */
+  scale: number;
+  /** Global alpha; the far web sits at 0.28–0.42, the active route at 1. */
+  opacity: number;
+  /** Vertical horizon offset in route-radius units (positive = down). */
+  horizon: number;
+  /** Vertical squash for the finale tilt (`1` = no tilt). */
+  flatten: number;
+  /** The route being laid down right now. */
+  active: boolean;
+  /** A route that already flew past the camera. */
+  passed: boolean;
+};
+
+/** Perspective projection for one depth: scale, plus the horizon drift. */
+export function editorialPerspective(depth: number): {
+  depth: number;
+  scale: number;
+  horizon: number;
+} {
+  const safe = Math.min(
+    EDITORIAL_FAR_DEPTH,
+    Math.max(EDITORIAL_NEAR_DEPTH, Number.isFinite(depth) ? depth : EDITORIAL_CAMERA_DEPTH),
+  );
+  const scale = 1 / safe;
+  const horizon = scale === 1 ? 0 : -(1 - scale) * EDITORIAL_HORIZON_RATIO;
+  return { depth: safe, scale, horizon };
+}
+
+/**
+ * Builds the Z-depth web for a 0 → 1 clip progress.
+ *
+ * Gather (0 → 75 %): every route moves toward the camera. Upcoming routes wait
+ * small and faint at the back, the active one eases from `1.65` onto the camera
+ * plane while it sharpens, and a route that just finished keeps accelerating
+ * past the camera (`depth < 1`, big + blurred) until it leaves the frame.
+ * Finale (75 → 100 %): the whole stack settles into a tidy, slightly tilted
+ * depth web while the camera pulls back; the renderer then redraws the longest
+ * route on top.
+ */
+export function buildEditorialFrames(
+  plan: YearVideoPlan,
+  progress: number,
+): YearVideoEditorialFrame[] {
+  const count = plan.routes.length;
+  if (count === 0) return [];
+
+  const p = clamp01(progress);
+  const gather = clamp01(p / EDITORIAL_GATHER_END);
+  const finale = clamp01((p - EDITORIAL_GATHER_END) / (1 - EDITORIAL_GATHER_END));
+  const cursor = gather * count;
+  const settle = smoothstep01(0, 0.32, finale);
+  const pullBack = 1 - EDITORIAL_CAMERA_PULLBACK * smoothstep01(0, 1, finale);
+  const flatten = 1 - 0.14 * smoothstep01(0, 1, finale);
+
+  const first = Math.max(0, count - EDITORIAL_STACK_MAX);
+  const frames: YearVideoEditorialFrame[] = [];
+  for (let index = first; index < count; index += 1) {
+    // Distance in slots between the playback cursor and this route.
+    const phase = cursor - index;
+    let depth: number;
+    let opacity: number;
+    let active = false;
+    let passed = false;
+
+    if (phase < 0) {
+      // Waiting at the back of the web, receding further the later it is due.
+      const ahead = Math.min(1, -phase / 2);
+      depth = 1.25 + 1.55 * ahead;
+      opacity = 0.42 - 0.2 * ahead;
+    } else if (phase < 1) {
+      // On the camera plane (z ≈ 1) and sharpening as it is laid down.
+      const approach = 1 - phase;
+      depth = EDITORIAL_CAMERA_DEPTH + 0.25 * approach;
+      opacity = 0.4 + 0.6 * smoothstep01(0, 0.6, phase);
+      active = true;
+    } else {
+      // Just passed: zoom past the camera, thin out and blur away.
+      const elapsed = phase - 1;
+      depth = Math.max(EDITORIAL_NEAR_DEPTH, EDITORIAL_CAMERA_DEPTH - 0.62 * elapsed);
+      opacity = Math.max(0, 1 - elapsed / 1.5);
+      passed = true;
+    }
+
+    const deep = count - 1 - index;
+    const settledDepth =
+      EDITORIAL_CAMERA_DEPTH + Math.min(EDITORIAL_SETTLE_DEPTH, deep * EDITORIAL_SETTLE_STEP);
+    const settledOpacity = deep === 0 ? 0.9 : Math.min(0.42, Math.max(0.28, 0.42 - deep * 0.005));
+
+    const perspective = editorialPerspective(mix(depth, settledDepth, settle));
+    frames.push({
+      index,
+      depth: perspective.depth,
+      scale: perspective.scale * pullBack,
+      opacity: clamp01(mix(opacity, settledOpacity, settle)),
+      horizon: perspective.horizon,
+      flatten,
+      active: active && settle < 0.02,
+      passed: passed && settle < 0.02,
+    });
+  }
+  return frames;
 }

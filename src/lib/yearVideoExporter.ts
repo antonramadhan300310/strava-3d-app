@@ -41,11 +41,13 @@ import {
   type HudVideoDemuxer,
 } from './hudVideoSource';
 import {
+  EDITORIAL_GATHER_END,
+  buildEditorialFrames,
   formatYearVideoKm,
   interpolateYearVideoCumulative,
   selectYearVideoGridRoutes,
   yearVideoRouteAtProgress,
-  type YearVideoCumulativePoint,
+  type YearVideoEditorialFrame,
   type YearVideoMilestone,
   type YearVideoPlan,
   type YearVideoPoint,
@@ -110,7 +112,7 @@ export const YEAR_VIDEO_THEMES: Record<YearVideoTheme, YearVideoThemeMeta> = {
     backgroundDeep: '#E9E1D2',
     text: '#1C1917',
     muted: 'rgba(28,25,23,0.55)',
-    line: '#D9381E',
+    line: '#D92B1B',
   },
   dark: {
     label: 'ALLMOVA Dark',
@@ -168,6 +170,14 @@ function font(size: number, weight: number | string = 600): string {
   return `${weight} ${Math.max(1, size)}px ${allmovaFontStack()}`;
 }
 
+/** Clean monospace stack for the editorial counters and header. */
+const MONO_FONT_STACK =
+  '"SFMono-Regular","Roboto Mono","JetBrains Mono",Menlo,Consolas,ui-monospace,monospace';
+
+function monoFont(size: number, weight: number | string = 500): string {
+  return `${weight} ${Math.max(1, size)}px ${MONO_FONT_STACK}`;
+}
+
 function formatInteger(value: number): string {
   return Math.round(Number.isFinite(value) ? value : 0).toLocaleString('id-ID');
 }
@@ -190,6 +200,8 @@ type TextOptions = {
   maxWidth?: number;
   shadowColor?: string;
   shadowBlur?: number;
+  /** Renders in the editorial monospace stack instead of the brand sans. */
+  mono?: boolean;
 };
 
 function drawText(
@@ -201,7 +213,9 @@ function drawText(
 ) {
   context.save();
   context.globalAlpha *= options.alpha ?? 1;
-  context.font = font(options.size, options.weight ?? 600);
+  context.font = options.mono
+    ? monoFont(options.size, options.weight ?? 500)
+    : font(options.size, options.weight ?? 600);
   context.fillStyle = options.color;
   context.textAlign = options.align ?? 'center';
   context.textBaseline = options.baseline ?? 'middle';
@@ -317,13 +331,16 @@ function drawRouteHead(
   radius: number,
   color: string,
   alpha = 1,
+  glow = true,
 ) {
   if (!Number.isFinite(x) || !Number.isFinite(y) || radius <= 0) return;
   context.save();
   context.globalAlpha *= alpha;
   context.fillStyle = color;
-  context.shadowColor = color;
-  context.shadowBlur = radius * 3;
+  if (glow) {
+    context.shadowColor = color;
+    context.shadowBlur = radius * 3;
+  }
   context.beginPath();
   context.arc(x, y, radius, 0, Math.PI * 2);
   context.fill();
@@ -710,11 +727,6 @@ function drawRouteGridContent(
 /* Template 2 — Editorial Route Journey                                       */
 /* -------------------------------------------------------------------------- */
 
-/** Share of the clip that lays the routes down before the zoom-out. */
-const EDITORIAL_GATHER_END = 0.75;
-/** Most recent routes kept in the pseudo-depth stack; older ones fall away. */
-const EDITORIAL_STACK_MAX = 40;
-
 /** `#RRGGBB` → `rgba()` with the given alpha (canvas shadows need rgba). */
 function withAlpha(hex: string, alpha: number): string {
   const match = /^#([0-9a-f]{6})$/i.exec(hex.trim());
@@ -738,6 +750,7 @@ function drawEditorialBackdrop(
   context.fillStyle = base;
   context.fillRect(0, 0, width, height);
 
+  // A soft ink haze behind the route web gives the empty space depth.
   const haze = context.createRadialGradient(
     width * 0.5,
     height * 0.42,
@@ -750,6 +763,12 @@ function drawEditorialBackdrop(
   haze.addColorStop(1, withAlpha(theme.line, 0));
   context.fillStyle = haze;
   context.fillRect(0, 0, width, height);
+
+  const floor = context.createLinearGradient(0, height * 0.55, 0, height);
+  floor.addColorStop(0, withAlpha(theme.backgroundDeep, 0));
+  floor.addColorStop(1, withAlpha(theme.backgroundDeep, 0.7));
+  context.fillStyle = floor;
+  context.fillRect(0, height * 0.55, width, height * 0.45);
 }
 
 function findMilestone(plan: YearVideoPlan, routeIndex: number): YearVideoMilestone | null {
@@ -757,6 +776,286 @@ function findMilestone(plan: YearVideoPlan, routeIndex: number): YearVideoMilest
     if (milestone.routeIndex === routeIndex) return milestone;
   }
   return null;
+}
+
+/** Projection for one route of the pseudo-3D depth web. */
+type EditorialProjection = {
+  centerX: number;
+  centerY: number;
+  radius: number;
+  scale: number;
+  flatten: number;
+  horizon: number;
+};
+
+function projectEditorialPoint(point: YearVideoPoint, projection: EditorialProjection) {
+  const scale = projection.radius * projection.scale;
+  return {
+    x: projection.centerX + point.x * scale,
+    y: projection.centerY - point.y * scale * projection.flatten + projection.horizon * projection.radius,
+  };
+}
+
+/**
+ * Traces a smoothed route: `quadraticCurveTo` through the segment midpoints so a
+ * downsample never shows sharp elbows. `reveal` draws only the first fraction.
+ */
+function traceEditorialPath(
+  context: CanvasRenderingContext2D,
+  points: readonly YearVideoPoint[],
+  projection: EditorialProjection,
+  reveal = 1,
+): { endX: number; endY: number; drawn: boolean } {
+  if (points.length === 0) {
+    return { endX: projection.centerX, endY: projection.centerY, drawn: false };
+  }
+  const projected = points.map((point) => projectEditorialPoint(point, projection));
+  const total = projected.length;
+  if (total === 1) {
+    return { endX: projected[0].x, endY: projected[0].y, drawn: false };
+  }
+
+  const amount = clamp(reveal, 0, 1) * (total - 1);
+  const whole = Math.floor(amount);
+  const rest = amount - whole;
+
+  context.beginPath();
+  context.moveTo(projected[0].x, projected[0].y);
+  for (let index = 1; index <= whole && index < total - 1; index += 1) {
+    const control = projected[index];
+    const next = projected[index + 1];
+    context.quadraticCurveTo(
+      control.x,
+      control.y,
+      (control.x + next.x) / 2,
+      (control.y + next.y) / 2,
+    );
+  }
+
+  let endX = projected[Math.min(whole, total - 1)].x;
+  let endY = projected[Math.min(whole, total - 1)].y;
+  if (rest > 0 && whole < total - 1) {
+    const from = projected[whole];
+    const to = projected[whole + 1];
+    endX = lerp(from.x, to.x, rest);
+    endY = lerp(from.y, to.y, rest);
+    context.lineTo(endX, endY);
+  } else if (whole >= total - 2) {
+    const last = projected[total - 1];
+    const control = projected[total - 2];
+    context.quadraticCurveTo(control.x, control.y, last.x, last.y);
+    endX = last.x;
+    endY = last.y;
+  }
+  return { endX, endY, drawn: amount > 0 };
+}
+
+type EditorialStrokeOptions = {
+  color: string;
+  lineWidth: number;
+  alpha: number;
+  glow?: string;
+  blur?: number;
+  reveal?: number;
+};
+
+function strokeEditorialRoute(
+  context: CanvasRenderingContext2D,
+  points: readonly YearVideoPoint[],
+  projection: EditorialProjection,
+  options: EditorialStrokeOptions,
+): { endX: number; endY: number; drawn: boolean } {
+  context.save();
+  context.globalAlpha *= options.alpha;
+  context.lineCap = 'round';
+  context.lineJoin = 'round';
+  context.lineWidth = options.lineWidth;
+  context.strokeStyle = options.color;
+  if (options.glow) {
+    context.shadowColor = options.glow;
+    context.shadowBlur = options.lineWidth * 3.4;
+  }
+  const supportsFilter =
+    typeof (context as unknown as { filter?: string }).filter === 'string';
+  if (options.blur && options.blur > 0.3 && supportsFilter) {
+    context.filter = `blur(${options.blur}px)`;
+  }
+
+  const result = traceEditorialPath(context, points, projection, options.reveal ?? 1);
+  if (result.drawn) {
+    context.stroke();
+    if (options.blur && options.blur > 0.3 && !supportsFilter) {
+      // Cheap motion-blur stand-in where canvas filters are unavailable.
+      context.globalAlpha *= 0.4;
+      context.lineWidth = options.lineWidth * 2.8;
+      context.stroke();
+    }
+  }
+  context.restore();
+  return result;
+}
+
+function drawEditorialHeader(
+  context: CanvasRenderingContext2D,
+  width: number,
+  unit: number,
+  plan: YearVideoPlan,
+  gather: number,
+  finale: number,
+  theme: YearVideoThemeMeta,
+) {
+  const margin = 56 * unit;
+  drawText(context, String(plan.year), margin, 86 * unit, {
+    size: 32 * unit,
+    weight: 700,
+    color: theme.text,
+    align: 'left',
+    mono: true,
+  });
+
+  const monthAlpha = 1 - smoothstep(0, 0.14, finale);
+  if (monthAlpha > 0.01) {
+    const counter = interpolateYearVideoCumulative(plan, gather);
+    drawText(context, counter?.monthLabel ?? 'JAN', width - margin, 98 * unit, {
+      size: 54 * unit,
+      weight: 800,
+      color: theme.text,
+      align: 'right',
+      mono: true,
+      alpha: monthAlpha,
+    });
+  }
+
+  const longest = plan.longestRouteIndex >= 0 ? plan.routes[plan.longestRouteIndex] : null;
+  const longestAlpha = smoothstep(0.16, 0.36, finale);
+  if (longest && longestAlpha > 0.01) {
+    drawText(
+      context,
+      `${longest.dayLabel}, ${formatYearVideoKm(longest.distanceKm)} KM`,
+      width - margin,
+      90 * unit,
+      {
+        size: 26 * unit,
+        weight: 700,
+        color: theme.line,
+        align: 'right',
+        mono: true,
+        alpha: longestAlpha,
+        maxWidth: width * 0.66,
+      },
+    );
+  }
+}
+
+function drawEditorialFooter(
+  context: CanvasRenderingContext2D,
+  width: number,
+  unit: number,
+  plan: YearVideoPlan,
+  activeIndex: number,
+  activeFraction: number,
+  gather: number,
+  finale: number,
+  theme: YearVideoThemeMeta,
+) {
+  const margin = 56 * unit;
+  const left = margin;
+  const maxWidth = width - margin * 2;
+
+  // Row 1 — milestone: activity title (dark) + title-case date (ink red).
+  const milestone = activeIndex >= 0 ? findMilestone(plan, activeIndex) : null;
+  if (milestone && finale < 0.24) {
+    const fadeIn = clamp((activeFraction - 0.04) / 0.16, 0, 1);
+    const fadeOut = clamp((0.96 - activeFraction) / 0.16, 0, 1);
+    const alpha = Math.min(fadeIn, fadeOut) * (1 - smoothstep(0, 0.18, finale));
+    if (alpha > 0.01) {
+      const titleSize = 30 * unit;
+      context.save();
+      context.font = font(titleSize, 800);
+      const title = truncateText(context, milestone.title, maxWidth * 0.64);
+      const titleWidth = context.measureText(title).width;
+      context.restore();
+
+      drawText(context, title, left, 916 * unit, {
+        size: titleSize,
+        weight: 800,
+        color: theme.text,
+        align: 'left',
+        alpha,
+      });
+      const route = plan.routes[milestone.routeIndex];
+      if (route) {
+        drawText(context, route.dayTitle, left + titleWidth + 14 * unit, 920 * unit, {
+          size: 22 * unit,
+          weight: 600,
+          color: theme.line,
+          align: 'left',
+          mono: true,
+          alpha,
+        });
+      }
+    }
+  }
+
+  const cumulative = interpolateYearVideoCumulative(plan, finale > 0 ? 1 : gather);
+
+  // Row 2 — hero kilometres; the `km` unit sits in ink red beside the number.
+  if (cumulative) {
+    const value = formatYearVideoKm(cumulative.cumulativeKm);
+    const unitSize = 46 * unit;
+    const baseline = 1084 * unit;
+    const unitLabel = 'km';
+    context.save();
+    context.font = monoFont(unitSize, 700);
+    const unitWidth = context.measureText(unitLabel).width;
+    const available = maxWidth - unitWidth - 16 * unit;
+    let size = 152 * unit;
+    context.font = font(size, 800);
+    while (size > 88 * unit && context.measureText(value).width > available) {
+      size -= 6 * unit;
+      context.font = font(size, 800);
+    }
+    const numberWidth = context.measureText(value).width;
+    context.textAlign = 'left';
+    context.textBaseline = 'alphabetic';
+    context.fillStyle = theme.text;
+    context.fillText(value, left, baseline);
+    context.font = monoFont(unitSize, 700);
+    context.fillStyle = theme.line;
+    context.fillText(unitLabel, left + numberWidth + 16 * unit, baseline - 4 * unit);
+    context.restore();
+  }
+
+  // Row 3 — three clean monospace columns.
+  if (cumulative) {
+    const columns = [
+      {
+        text: `${formatInteger(cumulative.cumulativeActivities)} sesi`,
+        offset: 0,
+        width: 0.34,
+      },
+      {
+        text: `${formatHours(cumulative.cumulativeHours)} jam`,
+        offset: 0.33,
+        width: 0.3,
+      },
+      {
+        text: `+${formatInteger(cumulative.cumulativeElevationM)} m elevasi`,
+        offset: 0.62,
+        width: 0.38,
+      },
+    ];
+    columns.forEach((column) => {
+      drawText(context, column.text, left + maxWidth * column.offset, 1152 * unit, {
+        size: 20 * unit,
+        weight: 500,
+        color: theme.muted,
+        align: 'left',
+        mono: true,
+        maxWidth: maxWidth * column.width,
+      });
+    });
+  }
 }
 
 function drawEditorialContent(
@@ -773,163 +1072,96 @@ function drawEditorialContent(
   const finale = clamp((progress - EDITORIAL_GATHER_END) / (1 - EDITORIAL_GATHER_END), 0, 1);
   const active = yearVideoRouteAtProgress(plan, gather);
 
-  const zoom = 1 - 0.22 * smoothstep(0, 1, finale);
+  const zoomOut = smoothstep(0, 1, finale);
   const centerX = width / 2;
-  const centerY = lerp(DESIGN_HEIGHT * 0.4, DESIGN_HEIGHT * 0.37, smoothstep(0, 1, finale)) * unit;
-  const radius = 224 * unit * zoom;
-  const stackStart = Math.max(0, plan.routes.length - EDITORIAL_STACK_MAX);
-  const gathering = finale <= 0;
-  const glow = withAlpha(theme.line, 0.55);
+  const centerY = lerp(DESIGN_HEIGHT * 0.43, DESIGN_HEIGHT * 0.39, zoomOut) * unit;
+  const radius = 226 * unit * (1 - 0.1 * zoomOut);
+  const glow = withAlpha(theme.line, 0.6);
+  const headColor = theme.text;
 
-  for (let index = stackStart; index < plan.routes.length; index += 1) {
-    const route = plan.routes[index];
-    if (gathering && active.index >= 0 && route.index > active.index) continue;
-    const isCurrent = gathering && route.index === active.index;
-    const reveal = isCurrent ? Math.max(0.02, active.fraction) : 1;
-    const stroke = strokeRoute(context, route.points, centerX, centerY, radius, {
-      color: isCurrent ? theme.line : theme.muted,
-      lineWidth: isCurrent ? 4.4 : 1.8,
-      reveal,
-      alpha: isCurrent ? 1 : 0.55,
-      glow: isCurrent ? glow : undefined,
-    });
-    if (isCurrent && stroke.drawn) {
-      drawRouteHead(context, stroke.endX, stroke.endY, 6 * unit, theme.line);
+  // Far → near so a nearer route always paints on top of the web.
+  const frames: YearVideoEditorialFrame[] = buildEditorialFrames(plan, progress)
+    .slice()
+    .sort((a, b) => a.scale - b.scale);
+
+  let activeHead: { x: number; y: number } | null = null;
+  for (const frame of frames) {
+    const route = plan.routes[frame.index];
+    if (!route || frame.opacity <= 0.012) continue;
+
+    const projection: EditorialProjection = {
+      centerX,
+      centerY,
+      radius,
+      scale: frame.scale,
+      flatten: frame.flatten,
+      horizon: frame.horizon,
+    };
+
+    let lineWidth = 1.15 * unit;
+    let strokeGlow: string | undefined;
+    let blur = 0;
+    if (frame.active) {
+      lineWidth = 4.6 * unit;
+      strokeGlow = glow;
+    } else if (frame.passed) {
+      lineWidth = Math.max(1.4, 2.2 * frame.scale) * unit;
+      blur = Math.min(4, (1 - frame.depth) * 9) * unit;
     }
+
+    const result = strokeEditorialRoute(context, route.points, projection, {
+      color: theme.line,
+      lineWidth,
+      alpha: frame.opacity,
+      ...(strokeGlow ? { glow: strokeGlow } : {}),
+      ...(blur > 0 ? { blur } : {}),
+    });
+    if (frame.active && result.drawn) activeHead = { x: result.endX, y: result.endY };
   }
 
+  if (activeHead) {
+    drawRouteHead(context, activeHead.x, activeHead.y, 6.4 * unit, headColor, 1, false);
+  }
+
+  // Finale — the longest ride is redrawn thick on top of the settled stack.
   const longest = plan.longestRouteIndex >= 0 ? plan.routes[plan.longestRouteIndex] : null;
   if (longest && finale > 0.02) {
     const reveal = smoothstep(0.08, 0.82, finale);
-    const stroke = strokeRoute(context, longest.points, centerX, centerY, radius, {
+    const heroProjection: EditorialProjection = {
+      centerX,
+      centerY,
+      radius: radius * 1.06,
+      scale: 1,
+      flatten: 1,
+      horizon: 0,
+    };
+    const result = strokeEditorialRoute(context, longest.points, heroProjection, {
       color: theme.line,
-      lineWidth: 4.6,
-      reveal,
-      alpha: 1,
+      lineWidth: 5 * unit,
+      alpha: smoothstep(0.02, 0.2, finale),
       glow,
+      reveal,
     });
-    if (stroke.drawn) drawRouteHead(context, stroke.endX, stroke.endY, 6.4 * unit, theme.line);
-  }
-
-  drawText(context, String(plan.year), 40 * unit, 86 * unit, {
-    size: 34 * unit,
-    weight: 800,
-    color: theme.text,
-    align: 'left',
-  });
-  drawText(context, 'YEAR IN SPORT', 40 * unit, 116 * unit, {
-    size: 13 * unit,
-    weight: 700,
-    color: theme.muted,
-    align: 'left',
-  });
-
-  const monthAlpha = 1 - smoothstep(0, 0.14, finale);
-  if (monthAlpha > 0.01) {
-    const counter = interpolateYearVideoCumulative(plan, gather);
-    const label = counter?.monthLabel ?? 'JAN';
-    drawText(context, label, 680 * unit, 84 * unit, {
-      size: 60 * unit,
-      weight: 800,
-      color: theme.text,
-      align: 'right',
-      alpha: monthAlpha,
-    });
-    context.save();
-    context.globalAlpha *= monthAlpha;
-    context.fillStyle = theme.line;
-    context.fillRect(548 * unit, 116 * unit, 132 * unit, 3.4 * unit);
-    context.restore();
-  }
-
-  const longestAlpha = smoothstep(0.16, 0.36, finale);
-  if (longest && longestAlpha > 0.01) {
-    drawText(context, longest.dayLabel, 680 * unit, 84 * unit, {
-      size: 44 * unit,
-      weight: 800,
-      color: theme.line,
-      align: 'right',
-      alpha: longestAlpha,
-    });
-    drawText(context, `${formatYearVideoKm(longest.distanceKm)} KM`, 680 * unit, 118 * unit, {
-      size: 22 * unit,
-      weight: 700,
-      color: theme.muted,
-      align: 'right',
-      alpha: longestAlpha,
-    });
-    drawText(context, 'RUTE TERJAUH', 680 * unit, 46 * unit, {
-      size: 12 * unit,
-      weight: 700,
-      color: theme.muted,
-      align: 'right',
-      alpha: longestAlpha,
-    });
-  }
-
-  const milestone = gathering && active.index >= 0 ? findMilestone(plan, active.index) : null;
-  if (milestone) {
-    const fadeIn = clamp((active.fraction - 0.05) / 0.18, 0, 1);
-    const fadeOut = clamp((0.94 - active.fraction) / 0.18, 0, 1);
-    const milestoneAlpha =
-      Math.min(fadeIn, fadeOut) * (1 - smoothstep(0, 0.18, finale));
-    if (milestoneAlpha > 0.01) {
-      drawText(context, milestone.title.toUpperCase(), width / 2, 902 * unit, {
-        size: 25 * unit,
-        weight: 800,
-        color: theme.line,
-        alpha: milestoneAlpha,
-        maxWidth: width - 140 * unit,
-      });
-      drawText(context, milestone.label, width / 2, 934 * unit, {
-        size: 16 * unit,
-        weight: 700,
-        color: theme.muted,
-        alpha: milestoneAlpha,
-      });
+    if (result.drawn && reveal > 0.96) {
+      drawRouteHead(context, result.endX, result.endY, 7 * unit, headColor, 1, false);
     }
   }
 
-  const counterProgress = finale > 0 ? 1 : gather;
-  const cumulative: YearVideoCumulativePoint | null =
-    interpolateYearVideoCumulative(plan, counterProgress);
-
-  if (cumulative) {
-    drawText(context, 'TOTAL JARAK', width / 2, 972 * unit, {
-      size: 13 * unit,
-      weight: 700,
-      color: theme.muted,
-    });
-    drawText(context, formatYearVideoKm(cumulative.cumulativeKm), width / 2, 1052 * unit, {
-      size: 126 * unit,
-      weight: 800,
-      color: theme.text,
-    });
-    drawText(
-      context,
-      `${formatInteger(cumulative.cumulativeActivities)} Sesi · ${formatHours(
-        cumulative.cumulativeHours,
-      )} Jam · ${formatInteger(cumulative.cumulativeElevationM)} m`,
-      width / 2,
-      1122 * unit,
-      {
-        size: 23 * unit,
-        weight: 600,
-        color: theme.muted,
-        maxWidth: width - 150 * unit,
-      },
-    );
-  }
-
-  context.save();
-  context.fillStyle = withAlpha(theme.text === '#FFFFFF' ? '#FFFFFF' : '#1C1917', 0.12);
-  context.fillRect(40 * unit, 1252 * unit, 640 * unit, 2.6 * unit);
-  context.fillStyle = theme.line;
-  context.fillRect(40 * unit, 1252 * unit, 640 * unit * clamp(progress, 0, 1), 2.6 * unit);
-  context.restore();
+  drawEditorialHeader(context, width, unit, plan, gather, finale, theme);
+  drawEditorialFooter(
+    context,
+    width,
+    unit,
+    plan,
+    active.index,
+    active.fraction,
+    gather,
+    finale,
+    theme,
+  );
 
   drawYearWatermark(context, width, height, {
-    opacity: 0.88,
+    opacity: 0.82,
     markColor: theme.line,
     wordmarkColor: theme.text,
   });
