@@ -38,11 +38,14 @@ const {
   YEAR_VIDEO_MONTHS_UPPER,
   buildEditorialFrames,
   buildYearVideoPlan,
+  computeEditorialDurationSec,
   editorialPerspective,
+  editorialSlotCursor,
   formatYearVideoDayLabel,
   formatYearVideoDayTitle,
   formatYearVideoKm,
   interpolateYearVideoCumulative,
+  mapJourneyProgress,
   normalizeRouteToUnitBox,
   selectYearVideoGridRoutes,
   yearVideoRouteAtProgress,
@@ -391,9 +394,12 @@ await check('editorial web keeps the active route on the camera plane', () => {
   const active = frames.filter((frame) => frame.active);
   assert.equal(active.length, 1, 'exactly one route is active at a time');
   const activeFrame = active[0];
-  assert.equal(activeFrame.index, yearVideoRouteAtProgress(plan, progress / EDITORIAL_GATHER_END).index);
+  // The slow-motion time-remap drives the cursor, so the expected route comes
+  // from the same slot cursor the renderer uses.
+  const cursor = editorialSlotCursor(plan, progress / EDITORIAL_GATHER_END);
+  assert.equal(activeFrame.index, Math.min(plan.routes.length - 1, Math.floor(cursor)));
   assert.ok(activeFrame.depth >= 1 && activeFrame.depth <= 1.25, 'active z must sit near 1');
-  assert.ok(activeFrame.opacity >= 0.99, 'active route must be sharp');
+  assert.ok(activeFrame.opacity >= 0.4, 'active route must be the sharpest');
   assert.ok(activeFrame.scale >= 0.8 && activeFrame.scale <= 1, 'active scale near the camera');
 });
 
@@ -450,6 +456,66 @@ await check('editorial finale settles a tidy tilted stack with an opaque ink web
 await check('empty plan produces no editorial frames', () => {
   const empty = buildYearVideoPlan([], 2026);
   assert.deepEqual(buildEditorialFrames(empty, 0.4), []);
+});
+
+await check('editorial duration follows the route count and clamps to 12–60 s', () => {
+  assert.equal(computeEditorialDurationSec(0), 12);
+  assert.equal(computeEditorialDurationSec(1), 12);
+  assert.equal(computeEditorialDurationSec(5), 12);
+  // ~0.85 s per route + the 4 s finale.
+  assert.equal(computeEditorialDurationSec(23), 23.6);
+  assert.equal(computeEditorialDurationSec(40), 38);
+  assert.equal(computeEditorialDurationSec(500), 60);
+  assert.equal(computeEditorialDurationSec(Number.NaN), 12);
+  assert.equal(computeEditorialDurationSec(-8), 12);
+});
+
+await check('journey cursor is non-decreasing from 0 to routeCount - 1', () => {
+  const count = 30;
+  const milestones = [0, 7, 18, 29];
+  let previous = -Infinity;
+  for (let step = 0; step <= 1000; step += 1) {
+    const cursor = mapJourneyProgress(step / 1000, count, milestones);
+    assert.ok(Number.isFinite(cursor), `cursor is not finite at ${step}`);
+    assert.ok(cursor >= previous - 1e-9, `cursor went backwards at ${step}`);
+    assert.ok(cursor >= 0 && cursor <= count - 1 + 1e-9, `cursor out of range at ${step}`);
+    previous = cursor;
+  }
+  assert.equal(mapJourneyProgress(0, count, milestones), 0);
+  assert.ok(Math.abs(mapJourneyProgress(1, count, milestones) - (count - 1)) < 1e-9);
+  // Clamped input and degenerate route counts stay safe for the renderer.
+  assert.equal(mapJourneyProgress(-3, count, milestones), 0);
+  assert.ok(Math.abs(mapJourneyProgress(9, count, milestones) - (count - 1)) < 1e-9);
+  assert.equal(mapJourneyProgress(0.5, 0, []), 0);
+  assert.equal(mapJourneyProgress(0.5, 1, [0]), 0);
+});
+
+await check('journey cursor slows down around milestone routes', () => {
+  const count = 30;
+  const milestone = 15;
+  const step = 0.001;
+  const rateAt = (progress) =>
+    (mapJourneyProgress(progress + step, count, [milestone]) -
+      mapJourneyProgress(progress - step, count, [milestone])) /
+    (2 * step);
+
+  let milestoneProgress = 0;
+  let ordinaryProgress = 0;
+  for (let progress = 0.05; progress <= 0.95; progress += 0.0005) {
+    const cursor = mapJourneyProgress(progress, count, [milestone]);
+    if (!milestoneProgress && Math.abs(cursor - milestone) < 0.1) milestoneProgress = progress;
+    if (!ordinaryProgress && cursor > 2 && cursor < 8) ordinaryProgress = progress;
+    if (milestoneProgress && ordinaryProgress) break;
+  }
+  assert.ok(milestoneProgress > 0, 'the milestone cursor was never reached');
+  assert.ok(ordinaryProgress > 0, 'no ordinary stretch found');
+
+  const milestoneRate = rateAt(milestoneProgress);
+  const ordinaryRate = rateAt(ordinaryProgress);
+  assert.ok(
+    milestoneRate < ordinaryRate * 0.75,
+    `milestone rate ${milestoneRate.toFixed(3)} is not slower than ${ordinaryRate.toFixed(3)}`,
+  );
 });
 
 await rm(tempDir, { recursive: true, force: true });

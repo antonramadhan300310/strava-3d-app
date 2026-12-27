@@ -6,9 +6,11 @@
  *
  *  - `route-grid` (12 s): liquid year fill, running total KM and the rider's own
  *    GPS mini-routes filling the top and bottom bands, then the year's stats.
- *  - `editorial-journey` (15 s): every route drawn chronologically on top of the
- *    previous ones, cumulative counters and milestone titles, closing on a
- *    zoom-out with the longest route lit up.
+ *  - `editorial-journey` (12–60 s, scaled to the route count): every route drawn
+ *    chronologically on top of the previous ones while a glowing 3D thread weaves
+ *    through them, cinematic slow-motion around milestone routes, cumulative
+ *    counters and milestone titles, closing on a zoom-out with the longest route
+ *    lit up.
  *
  * `renderYearVideoFrame` paints one frame from a 0 → 1 progress value, so the
  * live preview in `YearInSportVideoSheet` and the exported MP4 cannot drift.
@@ -43,6 +45,8 @@ import {
 import {
   EDITORIAL_GATHER_END,
   buildEditorialFrames,
+  computeEditorialDurationSec,
+  editorialSlotCursor,
   formatYearVideoKm,
   interpolateYearVideoCumulative,
   selectYearVideoGridRoutes,
@@ -75,6 +79,19 @@ export const YEAR_VIDEO_DURATIONS: Record<YearVideoTemplate, number> = {
   'editorial-journey': 15,
 };
 
+/**
+ * Clip length for a template. Route Grid stays a tight 12 s; Editorial Journey
+ * stretches with the year (≈0.85 s per route + a 4 s finale, 12–60 s).
+ */
+export function resolveYearVideoDuration(
+  template: YearVideoTemplate,
+  routeCount: number,
+): number {
+  return template === 'editorial-journey'
+    ? computeEditorialDurationSec(routeCount)
+    : YEAR_VIDEO_DURATIONS['route-grid'];
+}
+
 export type YearVideoTemplateMeta = { label: string; hint: string };
 
 export const YEAR_VIDEO_TEMPLATES: Record<YearVideoTemplate, YearVideoTemplateMeta> = {
@@ -84,7 +101,7 @@ export const YEAR_VIDEO_TEMPLATES: Record<YearVideoTemplate, YearVideoTemplateMe
   },
   'editorial-journey': {
     label: 'Editorial Journey',
-    hint: 'Rute menumpuk kronologis + momen sorotan',
+    hint: 'Benang merah 3D meliuk + slow-mo, durasi adaptif',
   },
 };
 
@@ -895,12 +912,173 @@ function strokeEditorialRoute(
   return result;
 }
 
+/* -------------------------------------------------------------------------- */
+/* 3D weaving thread                                                          */
+/* -------------------------------------------------------------------------- */
+
+/** The weaving thread is ink red on both themes; dark needs a brighter shade. */
+const EDITORIAL_THREAD_CREAM = '#D92B1B';
+const EDITORIAL_THREAD_DARK = '#FF4A38';
+
+/** One point of the thread: screen space plus the virtual Z that set its girth. */
+type EditorialThreadAnchor = { x: number; y: number; depth: number };
+
+const THREAD_FRONT_DEPTH = 0.5;
+const THREAD_FRONT_X = 0.18;
+const THREAD_FRONT_Y = -1.45;
+const THREAD_BASE_WIDTH = 1.9;
+const THREAD_SAMPLES_PER_SEGMENT = 8;
+
+/** Deterministic organic sway so the thread weaves instead of running straight. */
+function threadAnchorSway(index: number): YearVideoPoint {
+  const phase = index * 1.73 + 0.35;
+  return {
+    x: Math.sin(phase) * 0.62 + Math.sin(phase * 0.53 + 1.2) * 0.28,
+    y: Math.cos(phase * 0.81 + 0.6) * 0.46 + Math.sin(phase * 0.41) * 0.2,
+  };
+}
+
+function threadCatmullRom(
+  p0: EditorialThreadAnchor,
+  p1: EditorialThreadAnchor,
+  p2: EditorialThreadAnchor,
+  p3: EditorialThreadAnchor,
+  t: number,
+): EditorialThreadAnchor {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  const curve = (a: number, b: number, c: number, d: number) => {
+    const catmull =
+      0.5 *
+      (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+    // Blending toward the straight chord keeps the curve smooth without the
+    // wide loops uniform Catmull-Rom makes when the anchors are unevenly spaced.
+    return catmull * 0.72 + (b + (c - b) * t) * 0.28;
+  };
+  return {
+    x: curve(p0.x, p1.x, p2.x, p3.x),
+    y: curve(p0.y, p1.y, p2.y, p3.y),
+    depth: Math.max(0.12, curve(p0.depth, p1.depth, p2.depth, p3.depth)),
+  };
+}
+
+/**
+ * Anchors of the thread: a virtual point below the front of the frame, then one
+ * per route. Each route anchor blends its last vertex with an organic sway, so
+ * the thread curves through the web rather than tracing the routes exactly. As
+ * the finale arrives every anchor is pulled onto `mergeTarget` (the longest ride)
+ * so the thread dissolves into it.
+ */
+function buildEditorialThreadAnchors(
+  plan: YearVideoPlan,
+  frames: readonly YearVideoEditorialFrame[],
+  geometry: { centerX: number; centerY: number; radius: number },
+  merge: number,
+  mergeTarget: { x: number; y: number },
+): EditorialThreadAnchor[] {
+  const { centerX, centerY, radius } = geometry;
+  const frontScale = radius / THREAD_FRONT_DEPTH;
+  const anchors: EditorialThreadAnchor[] = [
+    {
+      x: centerX + THREAD_FRONT_X * frontScale,
+      y: centerY - THREAD_FRONT_Y * frontScale,
+      depth: THREAD_FRONT_DEPTH,
+    },
+  ];
+
+  for (const frame of frames) {
+    const route = plan.routes[frame.index];
+    if (!route) continue;
+    const sway = threadAnchorSway(route.index);
+    const last = route.points[route.points.length - 1] ?? { x: 0, y: 0 };
+    // The active anchor lands exactly on the route head so the thread enters the
+    // solid ink dot; the rest weave with an organic offset.
+    const nx = frame.active ? last.x : clamp(last.x * 0.6 + sway.x * 0.6, -1.35, 1.35);
+    const ny = frame.active ? last.y : clamp(last.y * 0.6 + sway.y * 0.6, -1.35, 1.35);
+    // Keep the thread inside the web: the raw depth scale of a route that just
+    // flew past the camera would push its anchor off-frame.
+    const scale = radius * clamp(frame.scale, 0.55, 1.14);
+    const x = centerX + clamp(nx * scale, -radius * 1.35, radius * 1.35);
+    const y = centerY + clamp(
+      -ny * scale * frame.flatten + frame.horizon * radius,
+      -radius * 1.1,
+      radius * 1.25,
+    );
+    anchors.push(
+      merge > 0
+        ? {
+            x: lerp(x, mergeTarget.x, merge),
+            y: lerp(y, mergeTarget.y, merge),
+            depth: lerp(frame.depth, 1, merge),
+          }
+        : { x, y, depth: frame.depth },
+    );
+  }
+  return anchors;
+}
+
+/**
+ * Strokes the thread as sampled Catmull-Rom segments. Width and glow follow the
+ * virtual depth, so the near end reads thick with depth-of-field while the far
+ * end thins out; the not-yet-reached stretch stays faint behind the head.
+ */
+function drawEditorialThread(
+  context: CanvasRenderingContext2D,
+  anchors: readonly EditorialThreadAnchor[],
+  options: { color: string; glow: string; unit: number; reveal: number; alpha: number },
+) {
+  if (anchors.length < 2 || options.alpha <= 0.01) return;
+  const last = anchors.length - 1;
+  const solid = clamp(options.reveal, 0, 1) * last;
+  const baseWidth = THREAD_BASE_WIDTH * options.unit;
+
+  context.save();
+  context.lineCap = 'round';
+  context.lineJoin = 'round';
+  context.strokeStyle = options.color;
+
+  const paint = (limit: number, faint: boolean) => {
+    for (let segment = 0; segment < last; segment += 1) {
+      const localEnd = Math.min(1, limit - segment);
+      if (localEnd <= 0) break;
+      const p0 = anchors[Math.max(0, segment - 1)];
+      const p1 = anchors[segment];
+      const p2 = anchors[segment + 1];
+      const p3 = anchors[Math.min(last, segment + 2)];
+      let previous = p1;
+      for (let step = 1; step <= THREAD_SAMPLES_PER_SEGMENT; step += 1) {
+        const t = (step / THREAD_SAMPLES_PER_SEGMENT) * localEnd;
+        const current = threadCatmullRom(p0, p1, p2, p3, t);
+        const near = clamp((1.15 - current.depth) / 0.75, 0, 1);
+        const width = baseWidth * clamp(1 / current.depth, 0.42, 2.4);
+        context.globalAlpha = options.alpha * (faint ? 0.18 : 0.55 + 0.4 * near);
+        context.lineWidth = faint ? width * 0.65 : width;
+        if (!faint && near > 0.02) {
+          context.shadowColor = options.glow;
+          context.shadowBlur = width * (2.4 + 3 * near);
+        } else {
+          context.shadowBlur = 0;
+        }
+        context.beginPath();
+        context.moveTo(previous.x, previous.y);
+        context.lineTo(current.x, current.y);
+        context.stroke();
+        previous = current;
+      }
+    }
+  };
+
+  paint(last, true);
+  paint(solid, false);
+  context.restore();
+}
+
 function drawEditorialHeader(
   context: CanvasRenderingContext2D,
   width: number,
   unit: number,
   plan: YearVideoPlan,
-  gather: number,
+  journeyProgress: number,
   finale: number,
   theme: YearVideoThemeMeta,
 ) {
@@ -915,7 +1093,7 @@ function drawEditorialHeader(
 
   const monthAlpha = 1 - smoothstep(0, 0.14, finale);
   if (monthAlpha > 0.01) {
-    const counter = interpolateYearVideoCumulative(plan, gather);
+    const counter = interpolateYearVideoCumulative(plan, journeyProgress);
     drawText(context, counter?.monthLabel ?? 'JAN', width - margin, 98 * unit, {
       size: 54 * unit,
       weight: 800,
@@ -954,7 +1132,7 @@ function drawEditorialFooter(
   plan: YearVideoPlan,
   activeIndex: number,
   activeFraction: number,
-  gather: number,
+  journeyProgress: number,
   finale: number,
   theme: YearVideoThemeMeta,
 ) {
@@ -997,7 +1175,7 @@ function drawEditorialFooter(
     }
   }
 
-  const cumulative = interpolateYearVideoCumulative(plan, finale > 0 ? 1 : gather);
+  const cumulative = interpolateYearVideoCumulative(plan, finale > 0 ? 1 : journeyProgress);
 
   // Row 2 — hero kilometres; the `km` unit sits in ink red beside the number.
   if (cumulative) {
@@ -1070,7 +1248,10 @@ function drawEditorialContent(
   const theme = YEAR_VIDEO_THEMES[config.theme];
   const gather = clamp(progress / EDITORIAL_GATHER_END, 0, 1);
   const finale = clamp((progress - EDITORIAL_GATHER_END) / (1 - EDITORIAL_GATHER_END), 0, 1);
-  const active = yearVideoRouteAtProgress(plan, gather);
+  const routeCount = plan.routes.length;
+  const cursor = editorialSlotCursor(plan, gather);
+  const journeyProgress = routeCount > 1 ? cursor / routeCount : 0;
+  const active = yearVideoRouteAtProgress(plan, journeyProgress);
 
   const zoomOut = smoothstep(0, 1, finale);
   const centerX = width / 2;
@@ -1078,11 +1259,11 @@ function drawEditorialContent(
   const radius = 226 * unit * (1 - 0.1 * zoomOut);
   const glow = withAlpha(theme.line, 0.6);
   const headColor = theme.text;
+  const threadColor = config.theme === 'cream' ? EDITORIAL_THREAD_CREAM : EDITORIAL_THREAD_DARK;
 
+  const chronologicalFrames: YearVideoEditorialFrame[] = buildEditorialFrames(plan, progress);
   // Far → near so a nearer route always paints on top of the web.
-  const frames: YearVideoEditorialFrame[] = buildEditorialFrames(plan, progress)
-    .slice()
-    .sort((a, b) => a.scale - b.scale);
+  const frames = chronologicalFrames.slice().sort((a, b) => a.scale - b.scale);
 
   let activeHead: { x: number; y: number } | null = null;
   for (const frame of frames) {
@@ -1119,22 +1300,53 @@ function drawEditorialContent(
     if (frame.active && result.drawn) activeHead = { x: result.endX, y: result.endY };
   }
 
+  const longest = plan.longestRouteIndex >= 0 ? plan.routes[plan.longestRouteIndex] : null;
+  const heroProjection: EditorialProjection = {
+    centerX,
+    centerY,
+    radius: radius * 1.06,
+    scale: 1,
+    flatten: 1,
+    horizon: 0,
+  };
+  const heroTarget = longest
+    ? projectEditorialPoint(
+        longest.points[longest.points.length - 1] ?? { x: 0, y: 0 },
+        heroProjection,
+      )
+    : { x: centerX, y: centerY };
+
+  // The red thread weaves through the web, entering from the near bottom and
+  // converging cleanly onto the longest ride as the finale takes over.
+  const threadAlpha = 1 - smoothstep(0.04, 0.62, finale);
+  if (threadAlpha > 0.01 && chronologicalFrames.length > 0) {
+    const merge = smoothstep(0.02, 0.62, finale);
+    const anchors = buildEditorialThreadAnchors(
+      plan,
+      chronologicalFrames,
+      { centerX, centerY, radius },
+      merge,
+      heroTarget,
+    );
+    const first = chronologicalFrames[0].index;
+    const span = Math.max(1, chronologicalFrames.length);
+    const reveal = clamp((cursor - first + 1.15) / span, 0, 1);
+    drawEditorialThread(context, anchors, {
+      color: threadColor,
+      glow: withAlpha(threadColor, 0.55),
+      unit,
+      reveal,
+      alpha: threadAlpha * 0.95,
+    });
+  }
+
   if (activeHead) {
     drawRouteHead(context, activeHead.x, activeHead.y, 6.4 * unit, headColor, 1, false);
   }
 
   // Finale — the longest ride is redrawn thick on top of the settled stack.
-  const longest = plan.longestRouteIndex >= 0 ? plan.routes[plan.longestRouteIndex] : null;
   if (longest && finale > 0.02) {
     const reveal = smoothstep(0.08, 0.82, finale);
-    const heroProjection: EditorialProjection = {
-      centerX,
-      centerY,
-      radius: radius * 1.06,
-      scale: 1,
-      flatten: 1,
-      horizon: 0,
-    };
     const result = strokeEditorialRoute(context, longest.points, heroProjection, {
       color: theme.line,
       lineWidth: 5 * unit,
@@ -1147,7 +1359,7 @@ function drawEditorialContent(
     }
   }
 
-  drawEditorialHeader(context, width, unit, plan, gather, finale, theme);
+  drawEditorialHeader(context, width, unit, plan, journeyProgress, finale, theme);
   drawEditorialFooter(
     context,
     width,
@@ -1155,7 +1367,7 @@ function drawEditorialContent(
     plan,
     active.index,
     active.fraction,
-    gather,
+    journeyProgress,
     finale,
     theme,
   );
@@ -1613,7 +1825,7 @@ export async function exportYearVideoMp4({
   onProgress,
   onStage,
 }: ExportYearVideoOptions): Promise<YearVideoExportResult> {
-  const durationSeconds = YEAR_VIDEO_DURATIONS[config.template];
+  const durationSeconds = resolveYearVideoDuration(config.template, config.plan.routes.length);
   const dimensions = { width: YEAR_VIDEO_WIDTH, height: YEAR_VIDEO_HEIGHT };
   const codec = await pickSupportedH264Codec(YEAR_VIDEO_FPS, YEAR_VIDEO_BITRATE, dimensions);
   if (!codec) throw new FlyoverExportUnsupportedError();

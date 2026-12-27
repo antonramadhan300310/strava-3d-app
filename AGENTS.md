@@ -436,14 +436,23 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   `editorialPerspective` and `buildEditorialFrames` (the virtual `z` of every route: far
   `z > 1` faint/small at the back of the web, active `z ≈ 1` sharp, passed `z < 1` zooming
   past the camera, and the finale settle where the whole stack is pulled back and tilted).
+  `computeEditorialDurationSec(routeCount)` owns the editorial clip length
+  (`clamp(round((count × 0.85 + 4) × 10) / 10, 12, 60)`, the last 4 s reserved for the finale)
+  and `mapJourneyProgress(linearProgress, routeCount, milestoneIndices)` is the cinematic
+  time-remap: it inverts a speed profile that peaks at `EDITORIAL_MILESTONE_SLOWMO` (2.2×)
+  around every milestone route and eases out at the end, so the `0 → routeCount - 1` cursor is
+  always non-decreasing; `editorialSlotCursor` stretches it back over full route slots.
   `yearVideoExporter.ts` renders 720×1280 @ 30 fps through
   `renderYearVideoFrame(ctx, width, height, progress, config)` (the sheet preview and
   `exportYearVideoMp4` call the same function, so they cannot drift): template **Route Grid**
   (12 s — liquid year fill via `ctx.clip()` over a wave path, running total KM, top/bottom bands of
   the rider's own mini-routes with the longest in a second accent, then the activity/hour/elevation
-  stats and a clean finale) and **Editorial Journey** (15 s — chronological routes driving a
-  3D Z-depth ink web: far routes small/faint behind, the active one sharp with a soft glow and a
-  solid ink head dot, finished ones blurred past the camera; the header is the monospace year plus
+  stats and a clean finale) and **Editorial Journey** (12–60 s via `resolveYearVideoDuration`
+  — chronological routes driving a 3D Z-depth ink web: far routes small/faint behind, the active
+  one sharp with a soft glow and a solid ink head dot, finished ones blurred past the camera; a
+  **red 3D weaving thread** of Catmull-Rom anchors enters from the near bottom (thick + glow for
+  depth-of-field), curves through every route, keeps a faint continuation behind the head and
+  merges onto the longest ride as the finale takes over; the header is the monospace year plus
   the running month, or the longest ride `22 NOV, 20,4 KM` in the finale, over a left-aligned
   hero KM + `km` unit and three monospace stat columns, closing on a zoom-out that relights the
   longest route). Route Grid backgrounds are gallery video
@@ -829,10 +838,17 @@ Recently shipped and stable on `main`:
 - **Video Rekap Tahunan (Year in Sport Video)** — `src/lib/yearVideoPlan.ts` plans the year's routes
   (chronological, `[-1, 1]` normalised, longest + milestones + cumulative counters) and
   `src/lib/yearVideoExporter.ts` renders two cinematic 9:16 templates (**Route Grid** 12 s,
-  **Editorial Journey** 15 s) through the existing WebCodecs + `mp4-muxer` pipeline, with gallery
-  video (audio passthrough) / photo / dark backgrounds for Route Grid and Cream/Dark themes for
-  Editorial. `YearInSportVideoSheet` adds a live preview, scrubber, template/accent/background
+  **Editorial Journey** 12–60 s dynamic) through the existing WebCodecs + `mp4-muxer` pipeline, with
+  gallery video (audio passthrough) / photo / dark backgrounds for Route Grid and Cream/Dark themes
+  for Editorial. `YearInSportVideoSheet` adds a live preview, scrubber, template/accent/background
   pickers and save/share; the **🎬 Buat Video Rekap** button lives in `YearInSportSheet`. OTA-safe:
+  JS/TS only. Tests: `npm run test:yearvideo`.
+- **Editorial Journey 2.0: durasi dinamis + benang merah 3D + slow-motion** —
+  `computeEditorialDurationSec(routeCount)` (≈0.85 s/rute + 4 s finale, 12–60 s) drives both the
+  preview and `exportYearVideoMp4`; `mapJourneyProgress` remaps the linear journey into a
+  non-decreasing route cursor with 2.2× slow-motion around milestone routes and an ease-out before
+  the finale; the exporter weaves one continuous Catmull-Rom **red thread** through organic 3D
+  anchors (near end thick + glow) that merges onto the longest ride in the finale. OTA-safe:
   JS/TS only. Tests: `npm run test:yearvideo`.
 - **Tahap 2: Deteksi Segmen Tanjakan (Cat 1–4 / HC) & ClimbPro Live** — `src/lib/climbDetection.ts`
   scores every significant climb from the existing `routeAnalysis` samples (≥ 350 m, ≥ 3%, ≥ 25 m
