@@ -1235,9 +1235,16 @@ export type YearSummaryCardInput = {
   size?: ShareSizeKey;
 };
 
-export function yearSummaryCardFileName(year: number, size: ShareSizeKey): string {
+export function yearSummaryCardFileName(
+  periodLabel: number | string,
+  size: ShareSizeKey,
+): string {
   const stamp = Date.now().toString(36);
-  return `allmova-year-in-sport-${year}-${size}-${stamp}.png`;
+  const slug = String(periodLabel)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  return `allmova-year-in-sport-${slug || 'rekap'}-${size}-${stamp}.png`;
 }
 
 /** Dark modern poster recap: one hero distance, monthly bars and the records. */
@@ -1286,9 +1293,10 @@ function drawYearSummary(
   ctx.fillStyle = YEAR_ACCENT;
   ctx.fillText('ALLMOVA • YEAR IN SPORT', margin, height * 0.07);
 
-  ctx.font = font(120, 800);
+  const periodLabel = summary.periodLabel || String(summary.year);
+  ctx.font = font(fitFontSize(ctx, periodLabel, width - margin * 2, 120, 800, 48), 800);
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillText(String(summary.year), margin, height * 0.17);
+  ctx.fillText(periodLabel, margin, height * 0.17);
 
   ctx.font = font(28, 700);
   ctx.fillStyle = 'rgba(163,230,53,0.9)';
@@ -1390,7 +1398,7 @@ function drawYearBars(
     const ratio = bar.distanceKm > 0 ? bar.distanceKm / max : 0;
     const barHeight = bar.distanceKm > 0 ? Math.max(8, ratio * box.height) : 4;
     const y = box.y + box.height - barHeight;
-    const isBest = index === bestIndex;
+    const isBest = bar.monthIndex === bestIndex;
 
     ctx.fillStyle = isBest ? YEAR_ACCENT : 'rgba(163,230,53,0.24)';
     roundedRect(ctx, x, y, barWidth, barHeight, Math.min(8, barWidth / 2));

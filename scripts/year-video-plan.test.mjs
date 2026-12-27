@@ -30,8 +30,10 @@ async function transpile(name) {
   );
 }
 
+await transpile('yearSummary');
 await transpile('yearVideoPlan');
 const planModule = await import(pathToFileURL(path.join(tempDir, 'yearVideoPlan.mjs')).href);
+const summaryModule = await import(pathToFileURL(path.join(tempDir, 'yearSummary.mjs')).href);
 const {
   EDITORIAL_GATHER_END,
   YEAR_VIDEO_MAX_ROUTE_POINTS,
@@ -42,6 +44,7 @@ const {
   editorialPerspective,
   editorialRouteReveal,
   editorialSlotCursor,
+  formatEditorialRunningDate,
   formatYearVideoDayLabel,
   formatYearVideoDayTitle,
   formatYearVideoKm,
@@ -51,6 +54,12 @@ const {
   selectYearVideoGridRoutes,
   yearVideoRouteAtProgress,
 } = planModule;
+const {
+  filterActivitiesByPeriod,
+  formatPeriodLabel,
+  formatSubPeriodLabel,
+  getAvailableSubPeriods,
+} = summaryModule;
 
 const results = [];
 async function check(name, fn) {
@@ -571,6 +580,118 @@ await check('journey cursor slows down around milestone routes', () => {
   assert.ok(
     milestoneRate < ordinaryRate * 0.75,
     `milestone rate ${milestoneRate.toFixed(3)} is not slower than ${ordinaryRate.toFixed(3)}`,
+  );
+});
+
+await check('period filters split the year into halves, quarters and months', () => {
+  const idsFor = (period) => filterActivitiesByPeriod(dataset, period).map((item) => item.id);
+
+  assert.deepEqual(idsFor({ kind: 'year', year: 2026 }), [
+    'r3',
+    'r1',
+    'r5',
+    'r2',
+    'r4',
+    'r6',
+    'no-gps',
+    'one-point',
+  ]);
+  assert.deepEqual(idsFor(2026), idsFor({ kind: 'year', year: 2026 }), 'a bare year means full year');
+  assert.deepEqual(idsFor({ kind: 'half', year: 2026, half: 1 }), ['r3', 'r1', 'r5', 'r2', 'r4', 'r6']);
+  assert.deepEqual(idsFor({ kind: 'half', year: 2026, half: 2 }), ['no-gps', 'one-point']);
+  assert.deepEqual(idsFor({ kind: 'quarter', year: 2026, quarter: 1 }), ['r3', 'r1', 'r2']);
+  assert.deepEqual(idsFor({ kind: 'quarter', year: 2026, quarter: 2 }), ['r5', 'r4', 'r6']);
+  assert.deepEqual(idsFor({ kind: 'quarter', year: 2026, quarter: 3 }), ['no-gps', 'one-point']);
+  assert.deepEqual(idsFor({ kind: 'quarter', year: 2026, quarter: 4 }), []);
+  assert.deepEqual(idsFor({ kind: 'month', year: 2026, month: 2 }), ['r2']);
+  assert.deepEqual(idsFor({ kind: 'month', year: 2026, month: 5 }), ['r5', 'r6']);
+  assert.deepEqual(idsFor({ kind: 'month', year: 2025, month: 12 }), []);
+  assert.ok(
+    filterActivitiesByPeriod(dataset, { kind: 'year', year: 2026 }).every(
+      (item) => !item.isPlannedRoute,
+    ),
+    'planned routes never enter a recap window',
+  );
+});
+
+await check('available sub-periods list only the windows that hold an activity', () => {
+  assert.deepEqual(getAvailableSubPeriods(dataset, 2026, 'half'), [1, 2]);
+  assert.deepEqual(getAvailableSubPeriods(dataset, 2026, 'quarter'), [1, 2, 3]);
+  assert.deepEqual(getAvailableSubPeriods(dataset, 2026, 'month'), [1, 2, 3, 4, 5, 8, 9]);
+  assert.deepEqual(getAvailableSubPeriods(dataset, 2025, 'month'), [7]);
+  assert.deepEqual(getAvailableSubPeriods(dataset, 2024, 'half'), []);
+  assert.deepEqual(getAvailableSubPeriods([], 2026, 'quarter'), []);
+});
+
+await check('period labels read as modern short formats', () => {
+  assert.equal(formatPeriodLabel(2026), '2026');
+  assert.equal(formatPeriodLabel({ kind: 'year', year: 2026 }), '2026');
+  assert.equal(formatPeriodLabel({ kind: 'half', year: 2026, half: 1 }), 'H1 2026');
+  assert.equal(formatPeriodLabel({ kind: 'half', year: 2026, half: 2 }, 'compact'), 'H2 26');
+  assert.equal(formatPeriodLabel({ kind: 'quarter', year: 2026, quarter: 4 }), 'Q4 2026');
+  assert.equal(formatPeriodLabel({ kind: 'quarter', year: 2026, quarter: 1 }, 'compact'), 'Q1 26');
+  assert.equal(formatPeriodLabel({ kind: 'month', year: 2026, month: 1 }), 'JAN 2026');
+  assert.equal(formatPeriodLabel({ kind: 'month', year: 2026, month: 12 }), 'DES 2026');
+  assert.equal(formatPeriodLabel({ kind: 'month', year: 2026, month: 12 }, 'compact'), 'DES 26');
+  assert.equal(formatPeriodLabel({ kind: 'month', year: 2026, month: 13 }), 'DES 2026', 'clamped');
+  assert.equal(formatSubPeriodLabel('half', 2), 'H2');
+  assert.equal(formatSubPeriodLabel('quarter', 3), 'Q3');
+  assert.equal(formatSubPeriodLabel('month', 12), 'DES');
+  assert.equal(formatSubPeriodLabel('month', 0), 'JAN');
+});
+
+await check('video plans follow the quarter and month windows', () => {
+  assert.equal(plan.periodLabel, '2026');
+  assert.equal(plan.compactPeriodLabel, '2026');
+
+  const quarter = buildYearVideoPlan(dataset, { kind: 'quarter', year: 2026, quarter: 2 });
+  assert.equal(quarter.periodLabel, 'Q2 2026');
+  assert.equal(quarter.compactPeriodLabel, 'Q2 26');
+  assert.deepEqual(
+    quarter.routes.map((route) => route.id),
+    ['r4', 'r5', 'r6'],
+  );
+  assert.equal(quarter.totals.distanceKm, 53, 'Apr Counter + May rides only');
+  assert.equal(quarter.period.kind, 'quarter');
+
+  const february = buildYearVideoPlan(dataset, { kind: 'month', year: 2026, month: 2 });
+  assert.equal(february.periodLabel, 'FEB 2026');
+  assert.equal(february.compactPeriodLabel, 'FEB 26');
+  assert.deepEqual(
+    february.routes.map((route) => route.id),
+    ['r2'],
+  );
+  assert.equal(february.totals.activities, 1);
+  assert.equal(february.longestRouteIndex, 0);
+});
+
+await check('monthly editorial indicator runs through the ride dates', () => {
+  const december = [
+    activity({ id: 'd1', title: 'Awal Desember', monthIndex: 11, day: 3, km: 12 }),
+    activity({ id: 'd2', title: 'Tengah Desember', monthIndex: 11, day: 14, km: 30, elevation: 400 }),
+    activity({ id: 'd3', title: 'Akhir Desember', monthIndex: 11, day: 27, km: 22 }),
+  ];
+  const monthPlan = buildYearVideoPlan(december, { kind: 'month', year: 2026, month: 12 });
+  assert.equal(monthPlan.periodLabel, 'DES 2026');
+  assert.equal(formatEditorialRunningDate(monthPlan, 0), '03 DES');
+  assert.equal(formatEditorialRunningDate(monthPlan, 0.5), '15 DES');
+  assert.equal(formatEditorialRunningDate(monthPlan, 1), '27 DES');
+  assert.equal(formatEditorialRunningDate(monthPlan, -2), '03 DES', 'clamped low');
+  assert.equal(formatEditorialRunningDate(monthPlan, 9), '27 DES', 'clamped high');
+
+  // An empty month still runs across the calendar month.
+  const emptyMonth = buildYearVideoPlan(december, { kind: 'month', year: 2027, month: 2 });
+  assert.equal(formatEditorialRunningDate(emptyMonth, 0), '01 FEB');
+  assert.equal(formatEditorialRunningDate(emptyMonth, 1), '28 FEB');
+
+  // Longer windows keep the static month name in that corner.
+  assert.equal(formatEditorialRunningDate(plan, 0.5), null);
+  assert.equal(
+    formatEditorialRunningDate(
+      buildYearVideoPlan(dataset, { kind: 'half', year: 2026, half: 1 }),
+      0.5,
+    ),
+    null,
   );
 });
 

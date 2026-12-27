@@ -15,6 +15,13 @@
 
 import type { ActivityRecord } from './activity';
 import type { ActivityType } from './valhalla';
+import {
+  filterActivitiesByPeriod,
+  formatPeriodLabel,
+  normalizeRecapPeriod,
+  type RecapPeriod,
+  type RecapPeriodInput,
+} from './yearSummary';
 
 /**
  * Heaviest polyline the renderer receives. 140 vertices keep the smooth
@@ -113,6 +120,12 @@ export type YearVideoTotals = {
 
 export type YearVideoPlan = {
   year: number;
+  /** Recap window this plan covers (`year` alone expands to a full year). */
+  period: RecapPeriod;
+  /** `2026`, `H1 2026`, `Q4 2026` or `DES 2026`. */
+  periodLabel: string;
+  /** `2026`, `H1 26`, `Q4 26` or `DES 26` — fits the giant Route Grid headline. */
+  compactPeriodLabel: string;
   routes: YearVideoRoute[];
   longestRouteId: string | null;
   /** Chronological index of the longest route; -1 when the year is empty. */
@@ -153,6 +166,40 @@ export function formatYearVideoDayTitle(date: Date): string {
 /** `30 AGU, 30,0 KM` — the mileage tag under a mini route and a milestone. */
 export function formatYearVideoRouteLabel(date: Date, distanceKm: number): string {
   return `${formatYearVideoDayLabel(date)}, ${formatYearVideoKm(distanceKm)} KM`;
+}
+
+function isoDayOfMonth(iso: string): number | null {
+  const stamp = Date.parse(iso);
+  if (!Number.isFinite(stamp)) return null;
+  return new Date(stamp).getDate();
+}
+
+/**
+ * `03 DES` → `27 DES` — the Editorial Journey top-right indicator for a monthly
+ * recap. The day advances with the clip, interpolating between the first and
+ * last ride of the month (or across the whole month when the window is empty),
+ * so the corner reads as a running clock instead of a static month name.
+ * Returns `null` for the longer periods, which keep the month name there.
+ */
+export function formatEditorialRunningDate(
+  plan: YearVideoPlan,
+  progress: number,
+): string | null {
+  if (plan.period.kind !== 'month') return null;
+  const monthIndex = plan.period.month - 1;
+  const daysInMonth = new Date(plan.period.year, plan.period.month, 0).getDate();
+  const clamped = clamp01(progress);
+
+  const firstDay = plan.routes.length > 0 ? isoDayOfMonth(plan.routes[0].dateIso) : null;
+  const lastDay =
+    plan.routes.length > 0 ? isoDayOfMonth(plan.routes[plan.routes.length - 1].dateIso) : null;
+
+  const day =
+    firstDay !== null && lastDay !== null
+      ? Math.round(firstDay + (lastDay - firstDay) * clamped)
+      : Math.round(1 + (daysInMonth - 1) * clamped);
+  const safeDay = Math.min(daysInMonth, Math.max(1, day));
+  return `${String(safeDay).padStart(2, '0')} ${YEAR_VIDEO_MONTHS_UPPER[monthIndex]}`;
 }
 
 function haversineMeters(a: [number, number], b: [number, number]): number {
@@ -355,8 +402,12 @@ function detectMilestones(routes: YearVideoRoute[], longestIndex: number): YearV
   return milestones.sort((a, b) => a.routeIndex - b.routeIndex);
 }
 
-export function buildYearVideoPlan(activities: ActivityRecord[], year: number): YearVideoPlan {
-  const candidates = collectCandidates(activities, year);
+export function buildYearVideoPlan(
+  activities: ActivityRecord[],
+  periodInput: RecapPeriodInput,
+): YearVideoPlan {
+  const period = normalizeRecapPeriod(periodInput);
+  const candidates = collectCandidates(filterActivitiesByPeriod(activities, period), period.year);
   const routes = candidates.map((candidate, index) => toRoute(candidate, index));
 
   let longestRouteIndex = -1;
@@ -385,7 +436,10 @@ export function buildYearVideoPlan(activities: ActivityRecord[], year: number): 
   }
 
   return {
-    year,
+    year: period.year,
+    period,
+    periodLabel: formatPeriodLabel(period),
+    compactPeriodLabel: formatPeriodLabel(period, 'compact'),
     routes,
     longestRouteId: longestRouteIndex >= 0 ? routes[longestRouteIndex].id : null,
     longestRouteIndex,

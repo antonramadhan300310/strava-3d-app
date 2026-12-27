@@ -22,6 +22,184 @@ export const YEAR_MONTH_LABELS = [
   'Des',
 ] as const;
 
+/* -------------------------------------------------------------------------- */
+/* Recap period                                                              */
+/* -------------------------------------------------------------------------- */
+
+export type RecapPeriodKind = 'year' | 'half' | 'quarter' | 'month';
+export type RecapSubPeriodKind = Exclude<RecapPeriodKind, 'year'>;
+
+/**
+ * One recap window. `year` alone stays accepted everywhere (an old caller or a
+ * saved row), so the period type is additive.
+ */
+export type RecapPeriod =
+  | { kind: 'year'; year: number }
+  | { kind: 'half'; year: number; half: 1 | 2 }
+  | { kind: 'quarter'; year: number; quarter: 1 | 2 | 3 | 4 }
+  | { kind: 'month'; year: number; month: number };
+
+export type RecapPeriodInput = RecapPeriod | number;
+
+export const RECAP_PERIOD_KINDS: readonly RecapPeriodKind[] = [
+  'year',
+  'half',
+  'quarter',
+  'month',
+];
+
+export const RECAP_PERIOD_KIND_LABELS: Record<RecapPeriodKind, string> = {
+  year: 'Full Year',
+  half: 'Half Year',
+  quarter: 'Quarter',
+  month: 'Bulanan',
+};
+
+/** Selectable sub-periods per mode (`1–12` for monthly). */
+export const RECAP_SUB_PERIOD_OPTIONS: Record<RecapSubPeriodKind, readonly number[]> = {
+  half: [1, 2],
+  quarter: [1, 2, 3, 4],
+  month: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+};
+
+function clampInteger(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
+}
+
+/** Accepts a bare year or a full period and always returns a valid period. */
+export function normalizeRecapPeriod(
+  input: RecapPeriodInput | null | undefined,
+  fallbackYear: number = new Date().getFullYear(),
+): RecapPeriod {
+  if (typeof input === 'number') {
+    return { kind: 'year', year: clampInteger(input, 1970, 9999, fallbackYear) };
+  }
+  if (!input || typeof input !== 'object') return { kind: 'year', year: fallbackYear };
+
+  const year = clampInteger(input.year, 1970, 9999, fallbackYear);
+  switch (input.kind) {
+    case 'half':
+      return { kind: 'half', year, half: input.half === 2 ? 2 : 1 };
+    case 'quarter':
+      return { kind: 'quarter', year, quarter: clampInteger(input.quarter, 1, 4, 1) as 1 | 2 | 3 | 4 };
+    case 'month':
+      return { kind: 'month', year, month: clampInteger(input.month, 1, 12, 1) };
+    default:
+      return { kind: 'year', year };
+  }
+}
+
+export function recapPeriodYear(input: RecapPeriodInput): number {
+  return normalizeRecapPeriod(input).year;
+}
+
+/** 0-based inclusive month span of a period. */
+export function recapPeriodMonthRange(input: RecapPeriodInput): { start: number; end: number } {
+  const period = normalizeRecapPeriod(input);
+  switch (period.kind) {
+    case 'half':
+      return period.half === 1 ? { start: 0, end: 5 } : { start: 6, end: 11 };
+    case 'quarter': {
+      const start = (period.quarter - 1) * 3;
+      return { start, end: start + 2 };
+    }
+    case 'month':
+      return { start: period.month - 1, end: period.month - 1 };
+    default:
+      return { start: 0, end: 11 };
+  }
+}
+
+/** Stable React/export key: `2026`, `2026-H2`, `2026-Q4`, `2026-12`. */
+export function recapPeriodKey(input: RecapPeriodInput): string {
+  const period = normalizeRecapPeriod(input);
+  switch (period.kind) {
+    case 'half':
+      return `${period.year}-H${period.half}`;
+    case 'quarter':
+      return `${period.year}-Q${period.quarter}`;
+    case 'month':
+      return `${period.year}-${String(period.month).padStart(2, '0')}`;
+    default:
+      return String(period.year);
+  }
+}
+
+/**
+ * `2026`, `H1 2026`, `Q4 2026`, `DES 2026`; the compact variant shortens the
+ * year (`DES 26`) so a giant headline stays inside the frame.
+ */
+export function formatPeriodLabel(
+  input: RecapPeriodInput,
+  variant: 'full' | 'compact' = 'full',
+): string {
+  const period = normalizeRecapPeriod(input);
+  const year = period.year;
+  const shortYear = String(year).slice(-2);
+  switch (period.kind) {
+    case 'half':
+      return `H${period.half} ${variant === 'compact' ? shortYear : year}`;
+    case 'quarter':
+      return `Q${period.quarter} ${variant === 'compact' ? shortYear : year}`;
+    case 'month':
+      return `${YEAR_MONTH_LABELS[period.month - 1].toUpperCase()} ${
+        variant === 'compact' ? shortYear : year
+      }`;
+    default:
+      return String(year);
+  }
+}
+
+/** `H1` / `Q4` / `DES` — the short pill label. */
+export function formatSubPeriodLabel(kind: RecapSubPeriodKind, value: number): string {
+  if (kind === 'half') return `H${clampInteger(value, 1, 2, 1)}`;
+  if (kind === 'quarter') return `Q${clampInteger(value, 1, 4, 1)}`;
+  return YEAR_MONTH_LABELS[clampInteger(value, 1, 12, 1) - 1].toUpperCase();
+}
+
+/** Builds a valid period from a mode, a year and a raw sub-period index. */
+export function makeRecapPeriod(
+  kind: RecapPeriodKind,
+  year: number,
+  subPeriod = 1,
+): RecapPeriod {
+  const safeYear = clampInteger(year, 1970, 9999, new Date().getFullYear());
+  switch (kind) {
+    case 'half':
+      return { kind: 'half', year: safeYear, half: clampInteger(subPeriod, 1, 2, 1) as 1 | 2 };
+    case 'quarter':
+      return {
+        kind: 'quarter',
+        year: safeYear,
+        quarter: clampInteger(subPeriod, 1, 4, 1) as 1 | 2 | 3 | 4,
+      };
+    case 'month':
+      return { kind: 'month', year: safeYear, month: clampInteger(subPeriod, 1, 12, 1) };
+    default:
+      return { kind: 'year', year: safeYear };
+  }
+}
+
+/** Sub-period index of a 0-based month (`Mar` → H1/Q1/Mar). */
+export function subPeriodOfMonth(monthIndex: number, kind: RecapSubPeriodKind): number {
+  const month = clampInteger(monthIndex, 0, 11, 0);
+  if (kind === 'half') return month < 6 ? 1 : 2;
+  if (kind === 'quarter') return Math.floor(month / 3) + 1;
+  return month + 1;
+}
+
+/** Sensible selection when a mode has no activity at all in the year. */
+export function defaultSubPeriod(
+  kind: RecapSubPeriodKind,
+  year: number,
+  now: Date = new Date(),
+): number {
+  if (kind === 'half') return 2;
+  if (kind === 'quarter') return 4;
+  return year === now.getFullYear() ? now.getMonth() + 1 : 12;
+}
+
 export type YearSportBreakdown = {
   sport: ActivityType;
   label: string;
@@ -58,6 +236,10 @@ export type YearBestMonth = {
 
 export type YearSummary = {
   year: number;
+  /** Active recap window resolved from the input (`year` alone means full year). */
+  period: RecapPeriod;
+  /** `2026`, `H1 2026`, `Q4 2026` or `DES 2026`. */
+  periodLabel: string;
   totalActivities: number;
   totalDistanceKm: number;
   totalElevationGainM: number;
@@ -112,6 +294,47 @@ export function getAvailableActivityYears(activities: ActivityRecord[]): number[
   return Array.from(years).sort((a, b) => b - a);
 }
 
+function activityInPeriod(activity: ActivityRecord, period: RecapPeriod): boolean {
+  if (!activity || activity.isPlannedRoute) return false;
+  const stamp = activityStamp(activity);
+  if (stamp === null) return false;
+  const date = new Date(stamp);
+  if (date.getFullYear() !== period.year) return false;
+  const range = recapPeriodMonthRange(period);
+  const month = date.getMonth();
+  return month >= range.start && month <= range.end;
+}
+
+/** Recorded activities that fall inside the recap window, in source order. */
+export function filterActivitiesByPeriod(
+  activities: ActivityRecord[],
+  period: RecapPeriodInput,
+): ActivityRecord[] {
+  const safePeriod = normalizeRecapPeriod(period);
+  return activities.filter((activity) => activityInPeriod(activity, safePeriod));
+}
+
+/**
+ * Sub-periods of `year` that hold at least one activity, ascending.
+ * `kind: 'month'` answers `1…12`, `quarter` answers `1…4`, `half` answers `1…2`.
+ */
+export function getAvailableSubPeriods(
+  activities: ActivityRecord[],
+  year: number,
+  kind: RecapSubPeriodKind,
+): number[] {
+  const found = new Set<number>();
+  for (const activity of activities) {
+    if (!activity || activity.isPlannedRoute) continue;
+    const stamp = activityStamp(activity);
+    if (stamp === null) continue;
+    const date = new Date(stamp);
+    if (date.getFullYear() !== year) continue;
+    found.add(subPeriodOfMonth(date.getMonth(), kind));
+  }
+  return Array.from(found).sort((a, b) => a - b);
+}
+
 function emptyMonthlyBars(): YearMonthBar[] {
   return YEAR_MONTH_LABELS.map((label, monthIndex) => ({
     monthIndex,
@@ -122,8 +345,14 @@ function emptyMonthlyBars(): YearMonthBar[] {
   }));
 }
 
-export function computeYearSummary(activities: ActivityRecord[], year: number): YearSummary {
-  const monthlyBars = emptyMonthlyBars();
+export function computeYearSummary(
+  activities: ActivityRecord[],
+  periodInput: RecapPeriodInput,
+): YearSummary {
+  const period = normalizeRecapPeriod(periodInput);
+  const year = period.year;
+  const range = recapPeriodMonthRange(period);
+  const allMonthlyBars = emptyMonthlyBars();
   const sports = new Map<
     ActivityType,
     { activitiesCount: number; meters: number; elevationGain: number; durationSeconds: number }
@@ -139,11 +368,10 @@ export function computeYearSummary(activities: ActivityRecord[], year: number): 
   let highestClimbActivity: ActivityRecord | null = null;
 
   for (const activity of activities) {
-    if (activity.isPlannedRoute) continue;
+    if (!activityInPeriod(activity, period)) continue;
     const stamp = activityStamp(activity);
     if (stamp === null) continue;
     const date = new Date(stamp);
-    if (date.getFullYear() !== year) continue;
 
     const meters = Number.isFinite(activity.distanceMeters) ? activity.distanceMeters : 0;
     const elevationGain = Number.isFinite(activity.elevationGain) ? activity.elevationGain : 0;
@@ -157,7 +385,7 @@ export function computeYearSummary(activities: ActivityRecord[], year: number): 
     totalMovingTimeSec += durationSeconds;
     activeDayOrdinals.add(dayOrdinal(date));
 
-    const bar = monthlyBars[date.getMonth()];
+    const bar = allMonthlyBars[date.getMonth()];
     bar.distanceKm += meters;
     bar.elevationGainM += elevationGain;
     bar.activitiesCount += 1;
@@ -181,10 +409,13 @@ export function computeYearSummary(activities: ActivityRecord[], year: number): 
     }
   }
 
-  for (const bar of monthlyBars) {
+  for (const bar of allMonthlyBars) {
     bar.distanceKm = roundTo(bar.distanceKm / 1000);
     bar.elevationGainM = Math.round(bar.elevationGainM);
   }
+  const monthlyBars = allMonthlyBars.filter(
+    (bar) => bar.monthIndex >= range.start && bar.monthIndex <= range.end,
+  );
 
   const totalDistanceKm = roundTo(totalMeters / 1000);
   const useDistance = totalDistanceKm > 0;
@@ -222,6 +453,8 @@ export function computeYearSummary(activities: ActivityRecord[], year: number): 
 
   return {
     year,
+    period,
+    periodLabel: formatPeriodLabel(period),
     totalActivities,
     totalDistanceKm,
     totalElevationGainM: Math.round(totalElevationGain),
