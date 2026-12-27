@@ -196,6 +196,60 @@ try {
     assert.equal(formatYearDuration(600), '10m');
     assert.equal(formatYearDuration(45), '45d');
   });
+
+  await check('a bare year keeps the full-year window', () => {
+    assert.deepEqual(summary.period, { kind: 'year', year: 2026 });
+    assert.equal(summary.periodLabel, '2026');
+  });
+
+  await check('quarter and half windows narrow the totals and the monthly bars', () => {
+    const q1 = computeYearSummary(dataset, { kind: 'quarter', year: 2026, quarter: 1 });
+    assert.equal(q1.periodLabel, 'Q1 2026');
+    assert.equal(q1.totalActivities, 6);
+    assert.equal(q1.totalDistanceKm, 130);
+    assert.deepEqual(
+      q1.monthlyBars.map((bar) => bar.label),
+      ['Jan', 'Feb', 'Mar'],
+    );
+
+    const emptyQuarter = computeYearSummary(dataset, { kind: 'quarter', year: 2026, quarter: 4 });
+    assert.equal(emptyQuarter.totalActivities, 0);
+    assert.deepEqual(
+      emptyQuarter.monthlyBars.map((bar) => bar.label),
+      ['Okt', 'Nov', 'Des'],
+    );
+
+    const h2 = computeYearSummary(dataset, { kind: 'half', year: 2026, half: 2 });
+    assert.equal(h2.periodLabel, 'H2 2026');
+    assert.equal(h2.totalActivities, 0);
+    assert.deepEqual(
+      h2.monthlyBars.map((bar) => bar.label),
+      ['Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'],
+    );
+  });
+
+  await check('a monthly window only aggregates its own month', () => {
+    const february = computeYearSummary(dataset, { kind: 'month', year: 2026, month: 2 });
+    assert.equal(february.periodLabel, 'FEB 2026');
+    assert.equal(february.period.kind, 'month');
+    assert.equal(february.totalActivities, 2);
+    assert.equal(february.totalDistanceKm, 20);
+    assert.equal(february.totalElevationGainM, 850);
+    assert.equal(february.activeDays, 2);
+    assert.equal(february.monthlyBars.length, 1);
+    assert.equal(february.monthlyBars[0].label, 'Feb');
+    assert.equal(february.monthlyBars[0].distanceKm, 20);
+    assert.deepEqual(february.records.bestMonth, {
+      monthIndex: 1,
+      label: 'Feb',
+      distanceKm: 20,
+    });
+
+    const december = computeYearSummary(dataset, { kind: 'month', year: 2026, month: 12 });
+    assert.equal(december.totalActivities, 0);
+    assert.equal(december.monthlyBars.length, 1);
+    assert.equal(december.monthlyBars[0].label, 'Des');
+  });
 } finally {
   await rm(tempDir, { recursive: true, force: true });
 }

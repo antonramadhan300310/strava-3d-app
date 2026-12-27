@@ -49,6 +49,7 @@ import {
   computeEditorialDurationSec,
   editorialRouteReveal,
   editorialSlotCursor,
+  formatEditorialRunningDate,
   formatYearVideoKm,
   interpolateYearVideoCumulative,
   selectYearVideoGridRoutes,
@@ -484,24 +485,33 @@ function highlightColor(accent: YearVideoAccent): string {
 
 /**
  * Glyph-shaped liquid fill: the wave path is used as a `clip()` region and the
- * year is repainted with the accent gradient inside it, so the fill rises from
- * the bottom of the digits up to the cap height.
+ * headline is repainted with the accent gradient inside it, so the fill rises
+ * from the bottom of the glyphs up to the cap height. The font auto-shrinks
+ * when `maxWidth` is set, so `2026`, `H1 2026`, `Q4 2026` and `DES 26` all sit
+ * inside the frame without clipping.
  */
 function drawLiquidYear(
   context: CanvasRenderingContext2D,
-  year: number,
+  text: string,
   centerX: number,
   centerY: number,
   size: number,
   fillRatio: number,
   phase: number,
   accent: YearVideoAccent,
+  maxWidth?: number,
 ) {
-  const text = String(year);
   const amount = clamp(fillRatio, 0, 1);
 
   context.save();
   context.font = font(size, 800);
+  if (maxWidth && maxWidth > 0) {
+    const measured = context.measureText(text).width;
+    if (measured > maxWidth) {
+      size = Math.max(size * 0.34, (size * maxWidth) / measured);
+      context.font = font(size, 800);
+    }
+  }
   context.textAlign = 'center';
   context.textBaseline = 'middle';
 
@@ -645,15 +655,18 @@ function drawRouteGridContent(
 
   const yearSize = lerp(DESIGN_HEIGHT * 0.185, DESIGN_HEIGHT * 0.172, finale) * unit;
   const yearY = lerp(DESIGN_HEIGHT * 0.335, DESIGN_HEIGHT * 0.312, finale) * unit;
+  const giantLabel =
+    plan.period.kind === 'month' ? plan.compactPeriodLabel : plan.periodLabel;
   drawLiquidYear(
     context,
-    plan.year,
+    giantLabel,
     width / 2,
     yearY,
     yearSize,
     easeOutCubic(clamp(buildProgress / 0.86, 0, 1)),
     progress * 9,
     accent,
+    width - 100 * unit,
   );
 
   const counterValue = plan.totals.distanceKm * easeOutCubic(clamp(buildProgress / 0.92, 0, 1));
@@ -924,19 +937,23 @@ function drawEditorialHeader(
   theme: YearVideoThemeMeta,
 ) {
   const margin = 56 * unit;
-  drawText(context, String(plan.year), margin, 86 * unit, {
+  drawText(context, plan.periodLabel, margin, 86 * unit, {
     size: 32 * unit,
     weight: 700,
     color: theme.text,
     align: 'left',
     mono: true,
+    maxWidth: width * 0.5,
   });
 
   const monthAlpha = 1 - smoothstep(0, 0.14, finale);
   if (monthAlpha > 0.01) {
     const counter = interpolateYearVideoCumulative(plan, journeyProgress);
-    drawText(context, counter?.monthLabel ?? 'JAN', width - margin, 98 * unit, {
-      size: 54 * unit,
+    // A monthly recap reads as a running clock (`03 DES` → `27 DES`) instead of
+    // the static month name the longer periods keep.
+    const runningDate = formatEditorialRunningDate(plan, journeyProgress);
+    drawText(context, runningDate ?? counter?.monthLabel ?? 'JAN', width - margin, 98 * unit, {
+      size: (runningDate ? 46 : 54) * unit,
       weight: 800,
       color: theme.text,
       align: 'right',

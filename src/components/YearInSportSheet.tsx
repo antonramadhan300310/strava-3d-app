@@ -20,13 +20,25 @@ import YearInSportVideoSheet from '@/components/YearInSportVideoSheet';
 import { useAuth } from '@/context/AuthContext';
 import type { ActivityRecord } from '@/lib/activity';
 import {
+  RECAP_PERIOD_KINDS,
+  RECAP_PERIOD_KIND_LABELS,
+  RECAP_SUB_PERIOD_OPTIONS,
   computeYearSummary,
+  defaultSubPeriod,
+  formatPeriodLabel,
+  formatSubPeriodLabel,
   formatYearDistanceKm,
   formatYearDuration,
   formatYearElevationM,
   formatYearHighlightDate,
   getAvailableActivityYears,
+  getAvailableSubPeriods,
+  makeRecapPeriod,
+  recapPeriodKey,
   yearSportMeta,
+  type RecapPeriod,
+  type RecapPeriodKind,
+  type RecapSubPeriodKind,
 } from '@/lib/yearSummary';
 import {
   SHARE_SIZE_LABELS,
@@ -53,7 +65,13 @@ const SAVE_NOTICES: Record<SaveImageOutcome['location'], string> = {
 
 const SIZE_KEYS: ShareSizeKey[] = ['story', 'feed'];
 
-/** Year in Sport recap: year switcher, hero stats, monthly bars and records. */
+function clampSubPeriod(kind: RecapSubPeriodKind, value: number): number {
+  const max = kind === 'half' ? 2 : kind === 'quarter' ? 4 : 12;
+  if (!Number.isFinite(value)) return 1;
+  return Math.min(max, Math.max(1, Math.trunc(value)));
+}
+
+/** Year in Sport recap: period switcher, hero stats, monthly bars and records. */
 export default function YearInSportSheet({ activities, onClose, onNotice }: Props) {
   const { isPro } = useAuth();
   const years = useMemo(() => getAvailableActivityYears(activities), [activities]);
@@ -63,15 +81,59 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
   );
 
   const [selectedYear, setSelectedYear] = useState(() => availableYears[0]);
+  const [periodKind, setPeriodKind] = useState<RecapPeriodKind>('year');
+  const [subPeriod, setSubPeriod] = useState(1);
   const [sizeKey, setSizeKey] = useState<ShareSizeKey>('story');
   const [busy, setBusy] = useState<BusyAction>(null);
   const [error, setError] = useState<string | null>(null);
   const [videoOpen, setVideoOpen] = useState(false);
 
   const activeYear = availableYears.includes(selectedYear) ? selectedYear : availableYears[0];
+  const activeSubPeriod =
+    periodKind === 'year' ? 1 : clampSubPeriod(periodKind, subPeriod);
+  const availableSubPeriods = useMemo(
+    () =>
+      periodKind === 'year'
+        ? []
+        : getAvailableSubPeriods(activities, activeYear, periodKind),
+    [activities, activeYear, periodKind],
+  );
+  const period: RecapPeriod = useMemo(
+    () => makeRecapPeriod(periodKind, activeYear, activeSubPeriod),
+    [periodKind, activeYear, activeSubPeriod],
+  );
+  const periodLabel = formatPeriodLabel(period);
   const summary = useMemo(
-    () => computeYearSummary(activities, activeYear),
+    () => computeYearSummary(activities, period),
+    [activities, period],
+  );
+
+  const selectKind = useCallback(
+    (kind: RecapPeriodKind) => {
+      setPeriodKind(kind);
+      if (kind === 'year') return;
+      const available = getAvailableSubPeriods(activities, activeYear, kind);
+      setSubPeriod(
+        available.length > 0
+          ? available[available.length - 1]
+          : defaultSubPeriod(kind, activeYear),
+      );
+    },
     [activities, activeYear],
+  );
+
+  const selectYear = useCallback(
+    (year: number) => {
+      setSelectedYear(year);
+      if (periodKind === 'year') return;
+      const available = getAvailableSubPeriods(activities, year, periodKind);
+      setSubPeriod(
+        available.length > 0
+          ? available[available.length - 1]
+          : defaultSubPeriod(periodKind, year),
+      );
+    },
+    [activities, periodKind],
   );
 
   const hasActivities = summary.totalActivities > 0;
@@ -88,17 +150,17 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
       const canvas = renderYearSummaryCard({ summary, size: sizeKey });
       await shareCardImage(
         canvas,
-        yearSummaryCardFileName(summary.year, sizeKey),
-        `Rekap ${summary.year} ALLMOVA`,
+        yearSummaryCardFileName(periodLabel, sizeKey),
+        `Rekap ${periodLabel} ALLMOVA`,
       );
-      onNotice?.(`Rekap ${summary.year} siap dibagikan`);
+      onNotice?.(`Rekap ${periodLabel} siap dibagikan`);
     } catch (cause) {
       console.error(cause);
       setError('Gagal membagikan rekap.');
     } finally {
       setBusy(null);
     }
-  }, [busy, hasActivities, onNotice, sizeKey, summary]);
+  }, [busy, hasActivities, onNotice, periodLabel, sizeKey, summary]);
 
   const handleSave = useCallback(async () => {
     if (busy || !hasActivities) return;
@@ -108,8 +170,8 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
       const canvas = renderYearSummaryCard({ summary, size: sizeKey });
       const outcome = await saveCardImage(
         canvas,
-        yearSummaryCardFileName(summary.year, sizeKey),
-        `Rekap ${summary.year} ALLMOVA`,
+        yearSummaryCardFileName(periodLabel, sizeKey),
+        `Rekap ${periodLabel} ALLMOVA`,
       );
       const message = SAVE_NOTICES[outcome.location];
       setError(null);
@@ -120,7 +182,7 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
     } finally {
       setBusy(null);
     }
-  }, [busy, hasActivities, onNotice, sizeKey, summary]);
+  }, [busy, hasActivities, onNotice, periodLabel, sizeKey, summary]);
 
   const handleVideo = useCallback(() => {
     if (!hasActivities) return;
@@ -147,7 +209,7 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
             <p className="truncate text-[10px] font-bold uppercase tracking-[0.18em] text-[#A3E635]">
               Year in Sport
             </p>
-            <p className="truncate text-[11px] text-slate-400">Rekap tahunan</p>
+            <p className="truncate text-[11px] text-slate-400">Rekap periode olahraga</p>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -184,23 +246,82 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
       </header>
 
       <div className="flex-1 overflow-y-auto overscroll-contain px-4 pb-[calc(5rem+env(safe-area-inset-bottom))]">
-        {availableYears.length > 1 && (
-          <div className="-mx-1 mb-2.5 flex gap-1.5 overflow-x-auto px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {availableYears.map((year) => {
-              const selected = year === activeYear;
+        <div className="mb-2 flex items-center justify-between gap-2">
+          {availableYears.length > 1 ? (
+            <div className="-mx-1 flex flex-1 gap-1.5 overflow-x-auto px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {availableYears.map((year) => {
+                const selected = year === activeYear;
+                return (
+                  <button
+                    key={year}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => selectYear(year)}
+                    className={`shrink-0 rounded-full px-3.5 py-1 text-xs font-bold tabular-nums transition active:scale-95 ${
+                      selected
+                        ? 'bg-[#A3E635] text-[#0D1112]'
+                        : 'border border-white/10 bg-[#151B1D]/80 text-slate-300'
+                    }`}
+                  >
+                    {year}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <span className="shrink-0 rounded-full border border-[#A3E635]/40 bg-[#A3E635]/15 px-2.5 py-1 text-[11px] font-bold tabular-nums text-[#A3E635]">
+              {activeYear}
+            </span>
+          )}
+          <span className="shrink-0 text-[9px] uppercase tracking-wide text-slate-500">
+            {availableYears.length > 1 ? 'Pilih tahun' : 'Tahun aktif'}
+          </span>
+        </div>
+
+        <div
+          role="group"
+          aria-label="Mode periode rekap"
+          className="mb-1.5 flex gap-0.5 rounded-full border border-white/10 bg-[#0D1112]/80 p-0.5"
+        >
+          {RECAP_PERIOD_KINDS.map((kind) => {
+            const selected = kind === periodKind;
+            return (
+              <button
+                key={kind}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => selectKind(kind)}
+                className={`flex-1 whitespace-nowrap rounded-full px-1.5 py-1 text-[10px] font-bold transition ${
+                  selected ? 'bg-[#A3E635] text-[#0D1112]' : 'text-slate-300 active:bg-[#1E2E16]'
+                }`}
+              >
+                {RECAP_PERIOD_KIND_LABELS[kind]}
+              </button>
+            );
+          })}
+        </div>
+
+        {periodKind !== 'year' && (
+          <div className="mb-2 -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {RECAP_SUB_PERIOD_OPTIONS[periodKind].map((value) => {
+              const enabled = availableSubPeriods.includes(value);
+              const selected = value === activeSubPeriod;
               return (
                 <button
-                  key={year}
+                  key={value}
                   type="button"
                   aria-pressed={selected}
-                  onClick={() => setSelectedYear(year)}
-                  className={`shrink-0 rounded-full px-3.5 py-1 text-xs font-bold tabular-nums transition active:scale-95 ${
+                  disabled={!enabled}
+                  onClick={() => setSubPeriod(value)}
+                  className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-bold tabular-nums transition active:scale-95 ${
                     selected
                       ? 'bg-[#A3E635] text-[#0D1112]'
-                      : 'border border-white/10 bg-[#151B1D]/80 text-slate-300'
+                      : enabled
+                        ? 'border border-white/10 bg-[#151B1D]/80 text-slate-300'
+                        : 'border border-white/5 bg-[#151B1D]/40 text-slate-600 opacity-60'
                   }`}
                 >
-                  {year}
+                  {formatSubPeriodLabel(periodKind, value)}
                 </button>
               );
             })}
@@ -255,7 +376,7 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
         <section className="rounded-3xl border border-[#A3E635]/25 bg-gradient-to-br from-[#151B1D] via-[#151B1D] to-[#1E2E16]/45 p-4 shadow-xl">
           <div className="flex items-center justify-between gap-2">
             <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#A3E635]">
-              Rekap {activeYear}
+              Rekap {periodLabel}
             </p>
             <AllmovaLogo variant="compact" className="h-4 w-auto shrink-0 opacity-70" />
           </div>
@@ -299,13 +420,14 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
         {!hasActivities ? (
           <div className="mt-2.5 flex flex-col items-center gap-1.5 rounded-2xl border border-white/10 bg-[#151B1D]/70 py-10 text-center">
             <Mountain size={28} className="text-slate-600" />
-            <p className="text-sm font-medium text-slate-300">Belum ada aktivitas di {activeYear}</p>
+            <p className="text-sm font-medium text-slate-300">Belum ada aktivitas di {periodLabel}</p>
             <p className="max-w-[16rem] text-xs text-slate-500">
               Rekam aktivitas di tab Record, lalu buka kembali rekap ini.
             </p>
           </div>
         ) : (
           <>
+            {summary.monthlyBars.length > 1 && (
             <section className="mt-2.5 rounded-2xl border border-white/10 bg-[#151B1D]/80 p-3 shadow-lg">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <p className="text-xs font-semibold text-slate-200">Jarak per Bulan</p>
@@ -350,6 +472,7 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
                 ))}
               </div>
             </section>
+            )}
 
             <section className="mt-2.5 rounded-2xl border border-white/10 bg-[#151B1D]/80 p-3 shadow-lg">
               <p className="mb-2 text-xs font-semibold text-slate-200">Breakdown Olahraga</p>
@@ -396,7 +519,7 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
             </section>
 
             <section className="mt-2.5 rounded-2xl border border-white/10 bg-[#151B1D]/80 p-3 shadow-lg">
-              <p className="mb-2 text-xs font-semibold text-slate-200">Sorotan {activeYear}</p>
+              <p className="mb-2 text-xs font-semibold text-slate-200">Sorotan {periodLabel}</p>
               <div className="flex flex-col gap-2">
                 <RecordRow
                   icon={<Trophy size={15} />}
@@ -427,7 +550,8 @@ export default function YearInSportSheet({ activities, onClose, onNotice }: Prop
       {videoOpen && (
         <YearInSportVideoSheet
           activities={activities}
-          year={activeYear}
+          initialPeriod={period}
+          key={recapPeriodKey(period)}
           onClose={() => setVideoOpen(false)}
           onNotice={onNotice}
         />

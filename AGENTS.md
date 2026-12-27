@@ -423,10 +423,31 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   and `HudVideoSheet` adds the **✨ Auto-Magic** button + chips above the Trim sliders plus a
   pill; the manual trim / GPS-sync / preset controls stay untouched and clear the pill when
   moved. Tests: `npm run test:highlights`.
-- `src/lib/yearVideoPlan.ts` + `src/lib/yearVideoExporter.ts` + `src/components/YearInSportVideoSheet.tsx`
-  — **Video Rekap Tahunan (Year in Sport video)**. `yearVideoPlan.ts` is pure/DOM-free:
-  `buildYearVideoPlan(activities, year)` keeps only recorded activities of the year with ≥ 2
-  coordinates, sorts them chronologically, downsamples each polyline to
+- `src/lib/yearSummary.ts` + `src/lib/yearVideoPlan.ts` + `src/lib/yearVideoExporter.ts` +
+  `src/components/YearInSportSheet.tsx` + `src/components/YearInSportVideoSheet.tsx`
+  — **Rekap / Year in Sport, 4 periode**. `RecapPeriod` (`{ kind: 'year'; year }` |
+  `{ kind: 'half'; half: 1|2 }` | `{ kind: 'quarter'; quarter: 1|2|3|4 }` |
+  `{ kind: 'month'; month: 1–12 }`) is the one window type, and every reader still accepts a
+  bare `year: number` through `normalizeRecapPeriod` (full year), so old callers and saved rows
+  keep working. `filterActivitiesByPeriod` drops planned routes and activities outside the
+  window, `getAvailableSubPeriods(activities, year, kind)` lists the sub-periods that hold at
+  least one activity (H1/H2, Q1–Q4, JAN–DES), `formatPeriodLabel(period, 'full' | 'compact')`
+  renders `2026` / `H1 2026` / `Q4 2026` / `DES 2026` (compact `DES 26`), and
+  `formatSubPeriodLabel` / `makeRecapPeriod` / `defaultSubPeriod` feed the pills.
+  `computeYearSummary(activities, period)` returns the same `YearSummary` plus `period` and
+  `periodLabel`, and `monthlyBars` only covers the window's months (one bar for a month). The
+  sheet shows the year as a static badge when only one year exists and as a pill row when there
+  are several, then a `Full Year | Half Year | Quarter | Bulanan` segmented control and a
+  horizontal sub-period row (hidden for Full Year, disabled/dimmed when empty, newest
+  sub-period selected automatically on a mode/year switch); Share Card and Video Rekap stay in
+  the header top-right and carry the active period. `YearInSportVideoSheet` takes
+  `initialPeriod` (and still accepts `year`), has its own compact period picker, and resets the
+  preview when it changes. Tests: `npm run test:yearsummary`, `npm run test:yearvideo`.
+
+- `src/lib/yearVideoPlan.ts` — **Video Rekap Tahunan (Year in Sport video)**. Pure/DOM-free:
+  `buildYearVideoPlan(activities, period)` keys `periodLabel` / `compactPeriodLabel` into the
+  plan, keeps only recorded activities of the window with ≥ 2 coordinates, sorts them
+  chronologically, downsamples each polyline to
   `YEAR_VIDEO_MAX_ROUTE_POINTS` (140) and normalises every route into the relative box `[-1, 1]`
   (centred on the route's midpoint, aspect preserved by one shared scale factor) so grid cells and
   the stacked editorial canvas both stay tidy; it also exposes `longestRouteId`/`longestRouteIndex`,
@@ -445,7 +466,7 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   `yearVideoExporter.ts` renders 720×1280 @ 30 fps through
   `renderYearVideoFrame(ctx, width, height, progress, config)` (the sheet preview and
   `exportYearVideoMp4` call the same function, so they cannot drift): template **Route Grid**
-  (12 s — liquid year fill via `ctx.clip()` over a wave path, running total KM, top/bottom bands of
+  (12 s — liquid period-label fill via `ctx.clip()` over a wave path, running total KM, top/bottom bands of
   the rider's own mini-routes with the longest in a second accent, then the activity/hour/elevation
   stats and a clean finale) and **Editorial Journey** (12–60 s via `resolveYearVideoDuration`
   — chronological routes driving a 3D Z-depth ink web with **no extra line**: `editorialRouteReveal`
@@ -454,9 +475,14 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   fills it in), the active one stays sharp with a soft glow and a solid ink head dot (black on
   Cream, white on Dark) that rides the growing tip, and finished ones are blown up + blurred past
   the camera; route `i` completes exactly when `i + 1` starts, so the hand-off never leaves an
-  empty frame; the header is the monospace year plus the running month, or the longest ride
-  `22 NOV, 20,4 KM` in the finale, over a left-aligned hero KM + `km` unit and three monospace
-  stat columns, closing on a zoom-out that relights the longest route). Route Grid backgrounds are gallery video
+  empty frame; the header is the monospace period label (`2026`, `H1 2026`, `Q4 2026`,
+  `DES 2026`) plus the running month — for a monthly window `formatEditorialRunningDate` turns
+  that corner into a running date (`03 DES` → `27 DES`, interpolated between the first and last
+  ride) — or the longest ride `22 NOV, 20,4 KM` in the finale, over a left-aligned hero KM +
+  `km` unit and three monospace stat columns, closing on a zoom-out that relights the longest
+  route). The Route Grid giant headline is the period label (`DES 26` in compact form for a
+  month) and `drawLiquidYear` auto-shrinks the font until it fits the frame. Route Grid
+  backgrounds are gallery video
   (`mp4box` demux → `VideoDecoder` → cover-fit canvas, AAC/Opus passed through with
   `addAudioChunkRaw`, `<video>`+seek silent fallback), gallery photo, or the dark ALLMOVA gradient;
   accents Lime/Sunset/White; editorial themes Cream/Dark. The sheet (`fixed z-[95]`, stages
@@ -752,7 +778,7 @@ npm run test:notifications  # workout reminder schedule + FCM payload/token help
 npm run test:manifest       # Android 13/14 manifest merge, google-services gating, CI secret injection (scripts/android-manifest.test.mjs)
 node scripts/hike-waypoints.test.mjs  # pos numbering, parse/fallback, flyover overlay timing
 npm run test:hudvideo       # elapsed→progress, 30 s trim clamp, video↔GPS sync, sample windows (scripts/hud-video.test.mjs)
-npm run test:yearvideo      # year video plan: chronological order, [-1,1] normalisation, milestones, cumulative counters (scripts/year-video-plan.test.mjs)
+npm run test:yearvideo      # year video plan: period filter/labels/sub-periods, chronological order, [-1,1] normalisation, milestones, cumulative counters, monthly running date (scripts/year-video-plan.test.mjs)
 npm test                    # all of the above (the waypoint suite is run separately)
 ```
 
@@ -836,6 +862,13 @@ The product/technical documentation lives in `docs/` and is kept in sync with `m
 
 Recently shipped and stable on `main`:
 
+- **Rekap 4 periode (Full Year / Half Year / Quarter / Bulanan)** — `RecapPeriod` +
+  `filterActivitiesByPeriod` / `getAvailableSubPeriods` / `formatPeriodLabel` in
+  `yearSummary.ts`, a period-aware `computeYearSummary` and `buildYearVideoPlan`, an adaptive
+  year picker with mode + sub-period pills in `YearInSportSheet`, an in-modal period picker in
+  `YearInSportVideoSheet`, the period label on the Share Card, the auto-fitted giant
+  `DES 26`-style headline in Route Grid and the running `03 DES` date in Editorial Journey.
+  OTA-safe: JS/TS only. Tests: `npm run test:yearsummary`, `npm run test:yearvideo`.
 - **Video Rekap Tahunan (Year in Sport Video)** — `src/lib/yearVideoPlan.ts` plans the year's routes
   (chronological, `[-1, 1]` normalised, longest + milestones + cumulative counters) and
   `src/lib/yearVideoExporter.ts` renders two cinematic 9:16 templates (**Route Grid** 12 s,

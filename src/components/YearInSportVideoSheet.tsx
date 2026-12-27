@@ -29,6 +29,20 @@ import {
 } from '@/lib/flyoverExporter';
 import { buildYearVideoPlan, formatYearVideoKm } from '@/lib/yearVideoPlan';
 import {
+  RECAP_PERIOD_KINDS,
+  RECAP_PERIOD_KIND_LABELS,
+  RECAP_SUB_PERIOD_OPTIONS,
+  defaultSubPeriod,
+  formatPeriodLabel,
+  formatSubPeriodLabel,
+  getAvailableActivityYears,
+  getAvailableSubPeriods,
+  makeRecapPeriod,
+  normalizeRecapPeriod,
+  type RecapPeriod,
+  type RecapPeriodKind,
+} from '@/lib/yearSummary';
+import {
   YEAR_VIDEO_ACCENTS,
   YEAR_VIDEO_BACKGROUNDS,
   YEAR_VIDEO_BITRATE,
@@ -71,7 +85,9 @@ type PickedMedia =
 
 type Props = {
   activities: ActivityRecord[];
-  year: number;
+  /** Period handed over by the recap sheet; a bare `year` still works. */
+  initialPeriod?: RecapPeriod | number;
+  year?: number;
   onClose: () => void;
   onNotice?: (message: string) => void;
 };
@@ -81,9 +97,45 @@ const ACCENT_ORDER: YearVideoAccent[] = ['lime', 'sunset', 'white'];
 const THEME_ORDER: YearVideoTheme[] = ['cream', 'dark'];
 const BACKGROUND_ORDER: YearVideoBackground[] = ['video', 'photo', 'dark'];
 
-export default function YearInSportVideoSheet({ activities, year, onClose, onNotice }: Props) {
-  const plan = useMemo(() => buildYearVideoPlan(activities, year), [activities, year]);
+function periodSlug(period: RecapPeriod): string {
+  return formatPeriodLabel(period).toLowerCase().replace(/[^a-z0-9]+/g, '-');
+}
+
+export default function YearInSportVideoSheet({
+  activities,
+  initialPeriod,
+  year,
+  onClose,
+  onNotice,
+}: Props) {
+  const [period, setPeriod] = useState<RecapPeriod>(() =>
+    normalizeRecapPeriod(initialPeriod ?? year),
+  );
+  const plan = useMemo(() => buildYearVideoPlan(activities, period), [activities, period]);
   const hasRoutes = plan.routes.length > 0;
+  const periodLabel = formatPeriodLabel(period);
+
+  const availableYears = useMemo(() => {
+    const years = getAvailableActivityYears(activities);
+    return years.length > 0 ? years : [period.year];
+  }, [activities, period.year]);
+
+  const periodKind = period.kind;
+  const activeSubPeriod =
+    period.kind === 'half'
+      ? period.half
+      : period.kind === 'quarter'
+        ? period.quarter
+        : period.kind === 'month'
+          ? period.month
+          : 1;
+  const availableSubPeriods = useMemo(
+    () =>
+      period.kind === 'year'
+        ? []
+        : getAvailableSubPeriods(activities, period.year, period.kind),
+    [activities, period],
+  );
 
   const [template, setTemplate] = useState<YearVideoTemplate>('route-grid');
   const [accent, setAccent] = useState<YearVideoAccent>('lime');
@@ -253,8 +305,57 @@ export default function YearInSportVideoSheet({ activities, year, onClose, onNot
   );
 
   /* ---------------------------------------------------------------------- */
-  /* Media picker                                                           */
+  /* Period switcher                                                        */
   /* ---------------------------------------------------------------------- */
+
+  const applyPeriod = useCallback(
+    (next: RecapPeriod) => {
+      setPeriod(next);
+      seek(0);
+      setPlaying(true);
+    },
+    [seek],
+  );
+
+  const changePeriodKind = useCallback(
+    (kind: RecapPeriodKind) => {
+      if (kind === 'year' || period.kind === kind) {
+        applyPeriod(makeRecapPeriod(kind, period.year));
+        return;
+      }
+      const available = getAvailableSubPeriods(activities, period.year, kind);
+      applyPeriod(
+        makeRecapPeriod(
+          kind,
+          period.year,
+          available.length > 0
+            ? available[available.length - 1]
+            : defaultSubPeriod(kind, period.year),
+        ),
+      );
+    },
+    [activities, applyPeriod, period],
+  );
+
+  const changePeriodYear = useCallback(
+    (nextYear: number) => {
+      if (period.kind === 'year') {
+        applyPeriod(makeRecapPeriod('year', nextYear));
+        return;
+      }
+      const available = getAvailableSubPeriods(activities, nextYear, period.kind);
+      applyPeriod(
+        makeRecapPeriod(
+          period.kind,
+          nextYear,
+          available.length > 0
+            ? available[available.length - 1]
+            : defaultSubPeriod(period.kind, nextYear),
+        ),
+      );
+    },
+    [activities, applyPeriod, period],
+  );
 
   const releaseMediaUrl = useCallback((picked: PickedMedia | null) => {
     if (!picked) return;
@@ -459,7 +560,7 @@ export default function YearInSportVideoSheet({ activities, year, onClose, onNot
   const save = useCallback(async () => {
     if (saved || saving || !result) return;
     setSaving(true);
-    const fileName = `ALLMOVA-REKAP-${year}-${fileTimestamp()}.mp4`;
+    const fileName = `ALLMOVA-REKAP-${periodSlug(period)}-${fileTimestamp()}.mp4`;
 
     try {
       if (Capacitor.isNativePlatform()) {
@@ -475,7 +576,7 @@ export default function YearInSportVideoSheet({ activities, year, onClose, onNot
           const stored = await saveMediaToGallery({ filePath: uri, mimeType: 'video/mp4' });
 
           if (stored) {
-            onNotice?.(`Video rekap ${year} tersimpan ke Galeri perangkat`);
+            onNotice?.(`Video rekap ${periodLabel} tersimpan ke Galeri perangkat`);
             setSaved(true);
             return;
           }
@@ -524,7 +625,7 @@ export default function YearInSportVideoSheet({ activities, year, onClose, onNot
     } finally {
       setSaving(false);
     }
-  }, [onNotice, result, saved, saving, year]);
+  }, [onNotice, period, periodLabel, result, saved, saving]);
 
   const share = useCallback(async () => {
     if (sharing || !result) return;
@@ -542,7 +643,7 @@ export default function YearInSportVideoSheet({ activities, year, onClose, onNot
 
       const blob = blobRef.current;
       if (!blob) throw new Error('Berkas video tidak tersedia.');
-      const file = new File([blob], `ALLMOVA-REKAP-${year}-${fileTimestamp()}.mp4`, {
+      const file = new File([blob], `ALLMOVA-REKAP-${periodSlug(period)}-${fileTimestamp()}.mp4`, {
         type: 'video/mp4',
       });
 
@@ -557,7 +658,7 @@ export default function YearInSportVideoSheet({ activities, year, onClose, onNot
     } finally {
       setSharing(false);
     }
-  }, [onNotice, result, sharing, year]);
+  }, [onNotice, period, result, sharing]);
 
   const mediaWarning = useMemo(() => {
     if (media?.kind !== 'video') return null;
@@ -584,7 +685,7 @@ export default function YearInSportVideoSheet({ activities, year, onClose, onNot
           </button>
           <div>
             <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#A3E635]">
-              Video Rekap {year}
+              Video Rekap {periodLabel}
             </p>
             <p className="text-[11px] text-slate-400">Year in Sport • 9:16 sinematik</p>
           </div>
@@ -603,7 +704,7 @@ export default function YearInSportVideoSheet({ activities, year, onClose, onNot
         <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-3xl border border-white/10 bg-[#151B1D]/80 p-6 text-center">
           <Clapperboard size={30} className="text-slate-600" />
           <p className="text-sm font-semibold text-slate-200">
-            Belum ada aktivitas dengan rute GPS di {year}
+            Belum ada aktivitas dengan rute GPS di {periodLabel}
           </p>
           <p className="max-w-[18rem] text-xs leading-relaxed text-slate-500">
             Video rekap memakai garis rute asli. Rekam aktivitas di tab Record, lalu buka kembali
@@ -612,12 +713,91 @@ export default function YearInSportVideoSheet({ activities, year, onClose, onNot
         </div>
       ) : stage === 'config' ? (
         <>
+          <div className="mb-2 flex flex-col gap-1.5">
+            {availableYears.length > 1 && (
+              <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                {availableYears.map((value) => {
+                  const selected = value === period.year;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => changePeriodYear(value)}
+                      className={`shrink-0 rounded-full px-3 py-0.5 text-[10px] font-bold tabular-nums transition active:scale-95 ${
+                        selected
+                          ? 'bg-[#A3E635] text-[#0D1112]'
+                          : 'border border-white/10 bg-[#151B1D]/80 text-slate-300'
+                      }`}
+                    >
+                      {value}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div
+              role="group"
+              aria-label="Mode periode video rekap"
+              className="flex gap-0.5 rounded-full border border-white/10 bg-[#0D1112]/80 p-0.5"
+            >
+              {RECAP_PERIOD_KINDS.map((kind) => {
+                const selected = kind === periodKind;
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => changePeriodKind(kind)}
+                    className={`flex-1 whitespace-nowrap rounded-full px-1.5 py-1 text-[10px] font-bold transition ${
+                      selected
+                        ? 'bg-[#A3E635] text-[#0D1112]'
+                        : 'text-slate-300 active:bg-[#1E2E16]'
+                    }`}
+                  >
+                    {RECAP_PERIOD_KIND_LABELS[kind]}
+                  </button>
+                );
+              })}
+            </div>
+
+            {periodKind !== 'year' && (
+              <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                {RECAP_SUB_PERIOD_OPTIONS[periodKind].map((value) => {
+                  const enabled = availableSubPeriods.includes(value);
+                  const selected = value === activeSubPeriod;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-pressed={selected}
+                      disabled={!enabled}
+                      onClick={() =>
+                        applyPeriod(makeRecapPeriod(periodKind, period.year, value))
+                      }
+                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold tabular-nums transition active:scale-95 ${
+                        selected
+                          ? 'bg-[#A3E635] text-[#0D1112]'
+                          : enabled
+                            ? 'border border-white/10 bg-[#151B1D]/80 text-slate-300'
+                            : 'border border-white/5 bg-[#151B1D]/40 text-slate-600 opacity-60'
+                      }`}
+                    >
+                      {formatSubPeriodLabel(periodKind, value)}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <div className="relative mx-auto w-full max-w-[17rem]">
             <canvas
               ref={previewRef}
               width={PREVIEW_WIDTH}
               height={PREVIEW_HEIGHT}
-              aria-label={`Pratinjau video rekap ${year}`}
+              aria-label={`Pratinjau video rekap ${periodLabel}`}
               className="w-full rounded-2xl border border-white/10 bg-black shadow-2xl"
             />
             <button

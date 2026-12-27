@@ -258,6 +258,26 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     selalu `0`. Tes `npm run test:yearvideo` diperluas (reveal per slot, hand-off, monotonisitas,
     hanya satu rute yang setengah jadi). OTA-safe: hanya JS/TS, tanpa `android/`,
     `capacitor.config.ts`, `package.json`, atau dependency baru.
+22. **Rekap 4 Periode (Full Year / Half Year / Quarter / Bulanan) — Rekap, Share Card, dan Video** —
+    `yearSummary.ts` sekarang punya tipe tunggal `RecapPeriod` (`year` | `half` | `quarter` |
+    `month`) plus helper murni `normalizeRecapPeriod` (menerima `year: number` lama → full year),
+    `filterActivitiesByPeriod`, `getAvailableSubPeriods`, `formatPeriodLabel` (`2026`, `H1 2026`,
+    `Q4 2026`, `DES 2026`, kompak `DES 26`), `formatSubPeriodLabel`, `makeRecapPeriod`, dan
+    `defaultSubPeriod`. `computeYearSummary(activities, period)` mengembalikan `period` +
+    `periodLabel` dan memfilter `monthlyBars` ke bulan-bulan periode. `buildYearVideoPlan`
+    menerima periode yang sama (membawa `periodLabel`/`compactPeriodLabel`) dan menambah
+    `formatEditorialRunningDate(plan, progress)` → `03 DES … 27 DES` untuk indikator Editorial
+    Journey mode bulanan (mode lain tetap nama bulan). `YearInSportSheet` mendapatkan pemilih
+    tahun adaptif (badge statis bila hanya satu tahun), segmented control 4 mode, baris pill
+    sub-periode (disembunyikan untuk Full Year, redup/disabled bila kosong, otomatis memilih
+    sub-periode terbaru yang berisi aktivitas), dan meneruskan periode ke Share Card + Video.
+    `YearInSportVideoSheet` menerima `initialPeriod` (masih menerima `year`) dan punya pemilih
+    periode ringkas di dalam modal. Route Grid memakai label periode di teks raksasa dengan
+    auto-fit font hingga muat (`DES 26` versi kompak untuk bulanan); kartu Share menampilkan
+    label periode menggantikan tahun statis. Tes `npm run test:yearsummary` dan
+    `npm run test:yearvideo` diperluas (filter year/half/quarter/month, label, sub-periode, plan
+    kuartal & bulanan, tanggal berjalan). OTA-safe: hanya JS/TS, tanpa `android/`,
+    `capacitor.config.ts`, `package.json`, atau dependency baru.
 
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting
