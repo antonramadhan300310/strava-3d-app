@@ -916,27 +916,41 @@ function strokeEditorialRoute(
 /* 3D weaving thread                                                          */
 /* -------------------------------------------------------------------------- */
 
-/** The weaving thread is ink red on both themes; dark needs a brighter shade. */
-const EDITORIAL_THREAD_CREAM = '#D92B1B';
-const EDITORIAL_THREAD_DARK = '#FF4A38';
+/**
+ * The living thread is charcoal on Editorial Cream, so it reads sharply against
+ * the ink-red routes; the dark theme keeps a hot red/orange thread on the neon
+ * green web.
+ */
+const EDITORIAL_THREAD_CREAM = '#1C1917';
+const EDITORIAL_THREAD_DARK = '#FF4D00';
 
-/** One point of the thread: screen space plus the virtual Z that set its girth. */
+/** One point of the thread: screen space plus the virtual Z that sets its girth. */
 type EditorialThreadAnchor = { x: number; y: number; depth: number };
 
-const THREAD_FRONT_DEPTH = 0.5;
-const THREAD_FRONT_X = 0.18;
-const THREAD_FRONT_Y = -1.45;
-const THREAD_BASE_WIDTH = 1.9;
-const THREAD_SAMPLES_PER_SEGMENT = 8;
+/** A projected route vertex the thread must keep its distance from. */
+type EditorialThreadObstacle = { x: number; y: number; depth: number };
 
-/** Deterministic organic sway so the thread weaves instead of running straight. */
-function threadAnchorSway(index: number): YearVideoPoint {
-  const phase = index * 1.73 + 0.35;
-  return {
-    x: Math.sin(phase) * 0.62 + Math.sin(phase * 0.53 + 1.2) * 0.28,
-    y: Math.cos(phase * 0.81 + 0.6) * 0.46 + Math.sin(phase * 0.41) * 0.2,
-  };
-}
+/** 6–8 control points keep the curve sinuous without turning it into a knot. */
+const THREAD_CONTROL_POINTS = 7;
+const THREAD_SAMPLES_PER_SEGMENT = 12;
+/** The base sits above the milestone title / hero KM block (64–68 % height). */
+const THREAD_BASE_Y_RATIO = 0.66;
+/** The deepest end dissolves in the upper-middle of the frame. */
+const THREAD_TIP_Y_RATIO = 0.3;
+const THREAD_DEPTH_NEAR = 0.42;
+const THREAD_DEPTH_FAR = 2.35;
+const THREAD_BASE_WIDTH = 2.1;
+/** Lateral sway amplitude (route-radius units) at the near and far ends. */
+const THREAD_SWAY_NEAR = 0.42;
+const THREAD_SWAY_FAR = 0.14;
+/** A route repels the thread inside this radius (route-radius units). */
+const THREAD_AVOID_RADIUS = 0.22;
+const THREAD_AVOID_STRENGTH = 0.55;
+/** Only routes within this depth window can push a control point aside. */
+const THREAD_AVOID_DEPTH = 0.7;
+/** Radians of sway per journey slot; the slow-mo remap slows this down. */
+const THREAD_PHASE_PER_SLOT = 2.2;
+const THREAD_PHASE_BASE = 5.4;
 
 function threadCatmullRom(
   p0: EditorialThreadAnchor,
@@ -963,99 +977,125 @@ function threadCatmullRom(
 }
 
 /**
- * Anchors of the thread: a virtual point below the front of the frame, then one
- * per route. Each route anchor blends its last vertex with an organic sway, so
- * the thread curves through the web rather than tracing the routes exactly. As
- * the finale arrives every anchor is pulled onto `mergeTarget` (the longest ride)
- * so the thread dissolves into it.
+ * Builds the single living spline. Its control points run from just above the
+ * text block up into the depth of the web, and layered sine waves with different
+ * phases along the curve keep it in a breathing S instead of a stiff line. Each
+ * point is then pushed laterally away from any route body at a similar depth, so
+ * the thread bends into the empty space beside the routes rather than locking
+ * onto their vertices.
  */
-function buildEditorialThreadAnchors(
-  plan: YearVideoPlan,
-  frames: readonly YearVideoEditorialFrame[],
-  geometry: { centerX: number; centerY: number; radius: number },
-  merge: number,
-  mergeTarget: { x: number; y: number },
+function buildEditorialThread(
+  geometry: { centerX: number; radius: number; height: number },
+  options: { phase: number; obstacles: readonly EditorialThreadObstacle[] },
 ): EditorialThreadAnchor[] {
-  const { centerX, centerY, radius } = geometry;
-  const frontScale = radius / THREAD_FRONT_DEPTH;
-  const anchors: EditorialThreadAnchor[] = [
-    {
-      x: centerX + THREAD_FRONT_X * frontScale,
-      y: centerY - THREAD_FRONT_Y * frontScale,
-      depth: THREAD_FRONT_DEPTH,
-    },
-  ];
+  const { centerX, radius, height } = geometry;
+  const baseY = height * THREAD_BASE_Y_RATIO;
+  const tipY = height * THREAD_TIP_Y_RATIO;
+  const influence = radius * THREAD_AVOID_RADIUS;
+  const anchors: EditorialThreadAnchor[] = [];
 
-  for (const frame of frames) {
-    const route = plan.routes[frame.index];
-    if (!route) continue;
-    const sway = threadAnchorSway(route.index);
-    const last = route.points[route.points.length - 1] ?? { x: 0, y: 0 };
-    // The active anchor lands exactly on the route head so the thread enters the
-    // solid ink dot; the rest weave with an organic offset.
-    const nx = frame.active ? last.x : clamp(last.x * 0.6 + sway.x * 0.6, -1.35, 1.35);
-    const ny = frame.active ? last.y : clamp(last.y * 0.6 + sway.y * 0.6, -1.35, 1.35);
-    // Keep the thread inside the web: the raw depth scale of a route that just
-    // flew past the camera would push its anchor off-frame.
-    const scale = radius * clamp(frame.scale, 0.55, 1.14);
-    const x = centerX + clamp(nx * scale, -radius * 1.35, radius * 1.35);
-    const y = centerY + clamp(
-      -ny * scale * frame.flatten + frame.horizon * radius,
-      -radius * 1.1,
-      radius * 1.25,
-    );
-    anchors.push(
-      merge > 0
-        ? {
-            x: lerp(x, mergeTarget.x, merge),
-            y: lerp(y, mergeTarget.y, merge),
-            depth: lerp(frame.depth, 1, merge),
-          }
-        : { x, y, depth: frame.depth },
-    );
+  for (let index = 0; index < THREAD_CONTROL_POINTS; index += 1) {
+    const t = index / (THREAD_CONTROL_POINTS - 1);
+    const depth = lerp(THREAD_DEPTH_NEAR, THREAD_DEPTH_FAR, t ** 0.85);
+    const sway =
+      Math.sin(options.phase + t * 4.6) * 0.7 +
+      Math.sin(options.phase * 0.63 + t * 8.2 + 1.2) * 0.34;
+    const amplitude = radius * lerp(THREAD_SWAY_NEAR, THREAD_SWAY_FAR, t);
+    const anchor: EditorialThreadAnchor = {
+      x: centerX + sway * amplitude + radius * lerp(-0.05, 0.02, t),
+      y:
+        lerp(baseY, tipY, t) +
+        Math.sin(options.phase * 0.9 + t * 5.3) * radius * 0.05 * (1 - 0.5 * t),
+      depth,
+    };
+
+    let nearest: EditorialThreadObstacle | null = null;
+    let nearestDistance = Infinity;
+    for (const obstacle of options.obstacles) {
+      if (Math.abs(obstacle.depth - anchor.depth) > THREAD_AVOID_DEPTH) continue;
+      const distance = Math.hypot(anchor.x - obstacle.x, anchor.y - obstacle.y);
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearest = obstacle;
+      }
+    }
+
+    if (nearest && nearestDistance < influence) {
+      const falloff = 1 - nearestDistance / influence;
+      const push = radius * THREAD_AVOID_STRENGTH * falloff * falloff;
+      let dirX = anchor.x - nearest.x;
+      let dirY = anchor.y - nearest.y;
+      if (Math.abs(dirX) < 1e-3 && Math.abs(dirY) < 1e-3) {
+        dirX = anchor.x >= centerX ? 1 : -1;
+        dirY = 0;
+      }
+      const length = Math.hypot(dirX, dirY) || 1;
+      // Lateral push dominates, so the thread slips beside the route instead of
+      // diving down into the text block.
+      anchor.x += (dirX / length) * push;
+      anchor.y += (dirY / length) * push * 0.45;
+    }
+
+    anchor.x = clamp(anchor.x, centerX - radius * 1.05, centerX + radius * 1.05);
+    anchor.y = clamp(anchor.y, tipY, baseY);
+    anchors.push(anchor);
   }
+
   return anchors;
 }
 
 /**
- * Strokes the thread as sampled Catmull-Rom segments. Width and glow follow the
- * virtual depth, so the near end reads thick with depth-of-field while the far
- * end thins out; the not-yet-reached stretch stays faint behind the head.
+ * Strokes the spline as sampled Catmull-Rom segments with a per-end gradient:
+ * the base above the text block and the deepest tip both dissolve to transparent
+ * so the copy area stays clean and the thread melts into the 3D web. Width
+ * follows the virtual depth, giving a thick near end and a thin far end.
  */
 function drawEditorialThread(
   context: CanvasRenderingContext2D,
   anchors: readonly EditorialThreadAnchor[],
-  options: { color: string; glow: string; unit: number; reveal: number; alpha: number },
+  options: { color: string; unit: number; alpha: number },
 ) {
   if (anchors.length < 2 || options.alpha <= 0.01) return;
-  const last = anchors.length - 1;
-  const solid = clamp(options.reveal, 0, 1) * last;
+  const first = anchors[0];
+  const last = anchors[anchors.length - 1];
+  const lastIndex = anchors.length - 1;
   const baseWidth = THREAD_BASE_WIDTH * options.unit;
+
+  const core = context.createLinearGradient(first.x, first.y, last.x, last.y);
+  core.addColorStop(0, withAlpha(options.color, 0));
+  core.addColorStop(0.16, withAlpha(options.color, 0.85));
+  core.addColorStop(0.5, withAlpha(options.color, 1));
+  core.addColorStop(0.82, withAlpha(options.color, 0.8));
+  core.addColorStop(1, withAlpha(options.color, 0));
+
+  const halo = context.createLinearGradient(first.x, first.y, last.x, last.y);
+  halo.addColorStop(0, withAlpha(options.color, 0));
+  halo.addColorStop(0.2, withAlpha(options.color, 0.32));
+  halo.addColorStop(0.5, withAlpha(options.color, 0.48));
+  halo.addColorStop(0.8, withAlpha(options.color, 0.28));
+  halo.addColorStop(1, withAlpha(options.color, 0));
 
   context.save();
   context.lineCap = 'round';
   context.lineJoin = 'round';
-  context.strokeStyle = options.color;
+  context.globalAlpha *= options.alpha;
 
-  const paint = (limit: number, faint: boolean) => {
-    for (let segment = 0; segment < last; segment += 1) {
-      const localEnd = Math.min(1, limit - segment);
-      if (localEnd <= 0) break;
+  const paint = (style: CanvasGradient, widthScale: number, glow: boolean) => {
+    context.strokeStyle = style;
+    for (let segment = 0; segment < lastIndex; segment += 1) {
       const p0 = anchors[Math.max(0, segment - 1)];
       const p1 = anchors[segment];
       const p2 = anchors[segment + 1];
-      const p3 = anchors[Math.min(last, segment + 2)];
+      const p3 = anchors[Math.min(lastIndex, segment + 2)];
       let previous = p1;
       for (let step = 1; step <= THREAD_SAMPLES_PER_SEGMENT; step += 1) {
-        const t = (step / THREAD_SAMPLES_PER_SEGMENT) * localEnd;
+        const t = step / THREAD_SAMPLES_PER_SEGMENT;
         const current = threadCatmullRom(p0, p1, p2, p3, t);
-        const near = clamp((1.15 - current.depth) / 0.75, 0, 1);
-        const width = baseWidth * clamp(1 / current.depth, 0.42, 2.4);
-        context.globalAlpha = options.alpha * (faint ? 0.18 : 0.55 + 0.4 * near);
-        context.lineWidth = faint ? width * 0.65 : width;
-        if (!faint && near > 0.02) {
-          context.shadowColor = options.glow;
-          context.shadowBlur = width * (2.4 + 3 * near);
+        const width = baseWidth * clamp(1 / current.depth, 0.4, 2.4) * widthScale;
+        context.lineWidth = width;
+        if (glow) {
+          context.shadowColor = withAlpha(options.color, 0.55);
+          context.shadowBlur = width * 2.4;
         } else {
           context.shadowBlur = 0;
         }
@@ -1068,8 +1108,8 @@ function drawEditorialThread(
     }
   };
 
-  paint(last, true);
-  paint(solid, false);
+  paint(halo, 2.6, true);
+  paint(core, 1, false);
   context.restore();
 }
 
@@ -1266,6 +1306,8 @@ function drawEditorialContent(
   const frames = chronologicalFrames.slice().sort((a, b) => a.scale - b.scale);
 
   let activeHead: { x: number; y: number } | null = null;
+  // Projected route vertices, fed to the thread so it can bend around them.
+  const obstacles: EditorialThreadObstacle[] = [];
   for (const frame of frames) {
     const route = plan.routes[frame.index];
     if (!route || frame.opacity <= 0.012) continue;
@@ -1298,6 +1340,14 @@ function drawEditorialContent(
       ...(blur > 0 ? { blur } : {}),
     });
     if (frame.active && result.drawn) activeHead = { x: result.endX, y: result.endY };
+
+    if (frame.opacity > 0.05) {
+      const stride = Math.max(1, Math.ceil(route.points.length / 28));
+      for (let index = 0; index < route.points.length; index += stride) {
+        const projected = projectEditorialPoint(route.points[index], projection);
+        obstacles.push({ x: projected.x, y: projected.y, depth: frame.depth });
+      }
+    }
   }
 
   const longest = plan.longestRouteIndex >= 0 ? plan.routes[plan.longestRouteIndex] : null;
@@ -1309,33 +1359,21 @@ function drawEditorialContent(
     flatten: 1,
     horizon: 0,
   };
-  const heroTarget = longest
-    ? projectEditorialPoint(
-        longest.points[longest.points.length - 1] ?? { x: 0, y: 0 },
-        heroProjection,
-      )
-    : { x: centerX, y: centerY };
 
-  // The red thread weaves through the web, entering from the near bottom and
-  // converging cleanly onto the longest ride as the finale takes over.
-  const threadAlpha = 1 - smoothstep(0.04, 0.62, finale);
+  // One continuous living thread from just above the text block up into the
+  // depth of the web. Its sway phase rides the slow-motion journey cursor, so
+  // the S-curve breathes slower around milestones, and it dissolves as the
+  // finale takes over.
+  const threadAlpha = 1 - smoothstep(0.02, 0.6, finale);
   if (threadAlpha > 0.01 && chronologicalFrames.length > 0) {
-    const merge = smoothstep(0.02, 0.62, finale);
-    const anchors = buildEditorialThreadAnchors(
-      plan,
-      chronologicalFrames,
-      { centerX, centerY, radius },
-      merge,
-      heroTarget,
+    const phase = cursor * THREAD_PHASE_PER_SLOT + progress * THREAD_PHASE_BASE;
+    const anchors = buildEditorialThread(
+      { centerX, radius, height },
+      { phase, obstacles },
     );
-    const first = chronologicalFrames[0].index;
-    const span = Math.max(1, chronologicalFrames.length);
-    const reveal = clamp((cursor - first + 1.15) / span, 0, 1);
     drawEditorialThread(context, anchors, {
       color: threadColor,
-      glow: withAlpha(threadColor, 0.55),
       unit,
-      reveal,
       alpha: threadAlpha * 0.95,
     });
   }
