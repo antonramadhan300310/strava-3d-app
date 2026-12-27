@@ -6,11 +6,12 @@
  *
  *  - `route-grid` (12 s): liquid year fill, running total KM and the rider's own
  *    GPS mini-routes filling the top and bottom bands, then the year's stats.
- *  - `editorial-journey` (12–60 s, scaled to the route count): every route drawn
- *    chronologically on top of the previous ones while a glowing 3D thread weaves
- *    through them, cinematic slow-motion around milestone routes, cumulative
- *    counters and milestone titles, closing on a zoom-out with the longest route
- *    lit up.
+ *  - `editorial-journey` (12–60 s, scaled to the route count): every route is
+ *    inked progressively from its first point to its last as it reaches the
+ *    camera plane, receding into the 3D Z-depth web behind and blowing past the
+ *    camera once finished, with cinematic slow-motion around milestone routes,
+ *    cumulative counters and milestone titles, closing on a zoom-out with the
+ *    longest route lit up.
  *
  * `renderYearVideoFrame` paints one frame from a 0 → 1 progress value, so the
  * live preview in `YearInSportVideoSheet` and the exported MP4 cannot drift.
@@ -46,6 +47,7 @@ import {
   EDITORIAL_GATHER_END,
   buildEditorialFrames,
   computeEditorialDurationSec,
+  editorialRouteReveal,
   editorialSlotCursor,
   formatYearVideoKm,
   interpolateYearVideoCumulative,
@@ -101,7 +103,7 @@ export const YEAR_VIDEO_TEMPLATES: Record<YearVideoTemplate, YearVideoTemplateMe
   },
   'editorial-journey': {
     label: 'Editorial Journey',
-    hint: 'Benang merah 3D meliuk + slow-mo, durasi adaptif',
+    hint: 'Rute GPS digambar progresif + slow-mo, durasi adaptif',
   },
 };
 
@@ -912,207 +914,6 @@ function strokeEditorialRoute(
   return result;
 }
 
-/* -------------------------------------------------------------------------- */
-/* 3D weaving thread                                                          */
-/* -------------------------------------------------------------------------- */
-
-/**
- * The living thread is charcoal on Editorial Cream, so it reads sharply against
- * the ink-red routes; the dark theme keeps a hot red/orange thread on the neon
- * green web.
- */
-const EDITORIAL_THREAD_CREAM = '#1C1917';
-const EDITORIAL_THREAD_DARK = '#FF4D00';
-
-/** One point of the thread: screen space plus the virtual Z that sets its girth. */
-type EditorialThreadAnchor = { x: number; y: number; depth: number };
-
-/** A projected route vertex the thread must keep its distance from. */
-type EditorialThreadObstacle = { x: number; y: number; depth: number };
-
-/** 6–8 control points keep the curve sinuous without turning it into a knot. */
-const THREAD_CONTROL_POINTS = 7;
-const THREAD_SAMPLES_PER_SEGMENT = 12;
-/** The base sits above the milestone title / hero KM block (64–68 % height). */
-const THREAD_BASE_Y_RATIO = 0.66;
-/** The deepest end dissolves in the upper-middle of the frame. */
-const THREAD_TIP_Y_RATIO = 0.3;
-const THREAD_DEPTH_NEAR = 0.42;
-const THREAD_DEPTH_FAR = 2.35;
-const THREAD_BASE_WIDTH = 2.1;
-/** Lateral sway amplitude (route-radius units) at the near and far ends. */
-const THREAD_SWAY_NEAR = 0.42;
-const THREAD_SWAY_FAR = 0.14;
-/** A route repels the thread inside this radius (route-radius units). */
-const THREAD_AVOID_RADIUS = 0.22;
-const THREAD_AVOID_STRENGTH = 0.55;
-/** Only routes within this depth window can push a control point aside. */
-const THREAD_AVOID_DEPTH = 0.7;
-/** Radians of sway per journey slot; the slow-mo remap slows this down. */
-const THREAD_PHASE_PER_SLOT = 2.2;
-const THREAD_PHASE_BASE = 5.4;
-
-function threadCatmullRom(
-  p0: EditorialThreadAnchor,
-  p1: EditorialThreadAnchor,
-  p2: EditorialThreadAnchor,
-  p3: EditorialThreadAnchor,
-  t: number,
-): EditorialThreadAnchor {
-  const t2 = t * t;
-  const t3 = t2 * t;
-  const curve = (a: number, b: number, c: number, d: number) => {
-    const catmull =
-      0.5 *
-      (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
-    // Blending toward the straight chord keeps the curve smooth without the
-    // wide loops uniform Catmull-Rom makes when the anchors are unevenly spaced.
-    return catmull * 0.72 + (b + (c - b) * t) * 0.28;
-  };
-  return {
-    x: curve(p0.x, p1.x, p2.x, p3.x),
-    y: curve(p0.y, p1.y, p2.y, p3.y),
-    depth: Math.max(0.12, curve(p0.depth, p1.depth, p2.depth, p3.depth)),
-  };
-}
-
-/**
- * Builds the single living spline. Its control points run from just above the
- * text block up into the depth of the web, and layered sine waves with different
- * phases along the curve keep it in a breathing S instead of a stiff line. Each
- * point is then pushed laterally away from any route body at a similar depth, so
- * the thread bends into the empty space beside the routes rather than locking
- * onto their vertices.
- */
-function buildEditorialThread(
-  geometry: { centerX: number; radius: number; height: number },
-  options: { phase: number; obstacles: readonly EditorialThreadObstacle[] },
-): EditorialThreadAnchor[] {
-  const { centerX, radius, height } = geometry;
-  const baseY = height * THREAD_BASE_Y_RATIO;
-  const tipY = height * THREAD_TIP_Y_RATIO;
-  const influence = radius * THREAD_AVOID_RADIUS;
-  const anchors: EditorialThreadAnchor[] = [];
-
-  for (let index = 0; index < THREAD_CONTROL_POINTS; index += 1) {
-    const t = index / (THREAD_CONTROL_POINTS - 1);
-    const depth = lerp(THREAD_DEPTH_NEAR, THREAD_DEPTH_FAR, t ** 0.85);
-    const sway =
-      Math.sin(options.phase + t * 4.6) * 0.7 +
-      Math.sin(options.phase * 0.63 + t * 8.2 + 1.2) * 0.34;
-    const amplitude = radius * lerp(THREAD_SWAY_NEAR, THREAD_SWAY_FAR, t);
-    const anchor: EditorialThreadAnchor = {
-      x: centerX + sway * amplitude + radius * lerp(-0.05, 0.02, t),
-      y:
-        lerp(baseY, tipY, t) +
-        Math.sin(options.phase * 0.9 + t * 5.3) * radius * 0.05 * (1 - 0.5 * t),
-      depth,
-    };
-
-    let nearest: EditorialThreadObstacle | null = null;
-    let nearestDistance = Infinity;
-    for (const obstacle of options.obstacles) {
-      if (Math.abs(obstacle.depth - anchor.depth) > THREAD_AVOID_DEPTH) continue;
-      const distance = Math.hypot(anchor.x - obstacle.x, anchor.y - obstacle.y);
-      if (distance < nearestDistance) {
-        nearestDistance = distance;
-        nearest = obstacle;
-      }
-    }
-
-    if (nearest && nearestDistance < influence) {
-      const falloff = 1 - nearestDistance / influence;
-      const push = radius * THREAD_AVOID_STRENGTH * falloff * falloff;
-      let dirX = anchor.x - nearest.x;
-      let dirY = anchor.y - nearest.y;
-      if (Math.abs(dirX) < 1e-3 && Math.abs(dirY) < 1e-3) {
-        dirX = anchor.x >= centerX ? 1 : -1;
-        dirY = 0;
-      }
-      const length = Math.hypot(dirX, dirY) || 1;
-      // Lateral push dominates, so the thread slips beside the route instead of
-      // diving down into the text block.
-      anchor.x += (dirX / length) * push;
-      anchor.y += (dirY / length) * push * 0.45;
-    }
-
-    anchor.x = clamp(anchor.x, centerX - radius * 1.05, centerX + radius * 1.05);
-    anchor.y = clamp(anchor.y, tipY, baseY);
-    anchors.push(anchor);
-  }
-
-  return anchors;
-}
-
-/**
- * Strokes the spline as sampled Catmull-Rom segments with a per-end gradient:
- * the base above the text block and the deepest tip both dissolve to transparent
- * so the copy area stays clean and the thread melts into the 3D web. Width
- * follows the virtual depth, giving a thick near end and a thin far end.
- */
-function drawEditorialThread(
-  context: CanvasRenderingContext2D,
-  anchors: readonly EditorialThreadAnchor[],
-  options: { color: string; unit: number; alpha: number },
-) {
-  if (anchors.length < 2 || options.alpha <= 0.01) return;
-  const first = anchors[0];
-  const last = anchors[anchors.length - 1];
-  const lastIndex = anchors.length - 1;
-  const baseWidth = THREAD_BASE_WIDTH * options.unit;
-
-  const core = context.createLinearGradient(first.x, first.y, last.x, last.y);
-  core.addColorStop(0, withAlpha(options.color, 0));
-  core.addColorStop(0.16, withAlpha(options.color, 0.85));
-  core.addColorStop(0.5, withAlpha(options.color, 1));
-  core.addColorStop(0.82, withAlpha(options.color, 0.8));
-  core.addColorStop(1, withAlpha(options.color, 0));
-
-  const halo = context.createLinearGradient(first.x, first.y, last.x, last.y);
-  halo.addColorStop(0, withAlpha(options.color, 0));
-  halo.addColorStop(0.2, withAlpha(options.color, 0.32));
-  halo.addColorStop(0.5, withAlpha(options.color, 0.48));
-  halo.addColorStop(0.8, withAlpha(options.color, 0.28));
-  halo.addColorStop(1, withAlpha(options.color, 0));
-
-  context.save();
-  context.lineCap = 'round';
-  context.lineJoin = 'round';
-  context.globalAlpha *= options.alpha;
-
-  const paint = (style: CanvasGradient, widthScale: number, glow: boolean) => {
-    context.strokeStyle = style;
-    for (let segment = 0; segment < lastIndex; segment += 1) {
-      const p0 = anchors[Math.max(0, segment - 1)];
-      const p1 = anchors[segment];
-      const p2 = anchors[segment + 1];
-      const p3 = anchors[Math.min(lastIndex, segment + 2)];
-      let previous = p1;
-      for (let step = 1; step <= THREAD_SAMPLES_PER_SEGMENT; step += 1) {
-        const t = step / THREAD_SAMPLES_PER_SEGMENT;
-        const current = threadCatmullRom(p0, p1, p2, p3, t);
-        const width = baseWidth * clamp(1 / current.depth, 0.4, 2.4) * widthScale;
-        context.lineWidth = width;
-        if (glow) {
-          context.shadowColor = withAlpha(options.color, 0.55);
-          context.shadowBlur = width * 2.4;
-        } else {
-          context.shadowBlur = 0;
-        }
-        context.beginPath();
-        context.moveTo(previous.x, previous.y);
-        context.lineTo(current.x, current.y);
-        context.stroke();
-        previous = current;
-      }
-    }
-  };
-
-  paint(halo, 2.6, true);
-  paint(core, 1, false);
-  context.restore();
-}
-
 function drawEditorialHeader(
   context: CanvasRenderingContext2D,
   width: number,
@@ -1276,6 +1077,42 @@ function drawEditorialFooter(
   }
 }
 
+/**
+ * Solid head riding the growing tip of the route being drawn: a soft halo in
+ * the route ink plus the solid dot (black on Editorial Cream, white on Dark).
+ */
+function drawEditorialRouteHead(
+  context: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  radius: number,
+  dotColor: string,
+  inkColor: string,
+  alpha = 1,
+) {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || radius <= 0 || alpha <= 0.01) return;
+  context.save();
+  context.globalAlpha *= alpha;
+
+  const haloRadius = radius * 3.6;
+  const halo = context.createRadialGradient(x, y, 0, x, y, haloRadius);
+  halo.addColorStop(0, withAlpha(inkColor, 0.42));
+  halo.addColorStop(0.55, withAlpha(inkColor, 0.14));
+  halo.addColorStop(1, withAlpha(inkColor, 0));
+  context.fillStyle = halo;
+  context.beginPath();
+  context.arc(x, y, haloRadius, 0, Math.PI * 2);
+  context.fill();
+
+  context.fillStyle = dotColor;
+  context.shadowColor = withAlpha(inkColor, 0.85);
+  context.shadowBlur = radius * 2.2;
+  context.beginPath();
+  context.arc(x, y, radius, 0, Math.PI * 2);
+  context.fill();
+  context.restore();
+}
+
 function drawEditorialContent(
   context: CanvasRenderingContext2D,
   width: number,
@@ -1299,15 +1136,13 @@ function drawEditorialContent(
   const radius = 226 * unit * (1 - 0.1 * zoomOut);
   const glow = withAlpha(theme.line, 0.6);
   const headColor = theme.text;
-  const threadColor = config.theme === 'cream' ? EDITORIAL_THREAD_CREAM : EDITORIAL_THREAD_DARK;
 
-  const chronologicalFrames: YearVideoEditorialFrame[] = buildEditorialFrames(plan, progress);
   // Far → near so a nearer route always paints on top of the web.
-  const frames = chronologicalFrames.slice().sort((a, b) => a.scale - b.scale);
+  const frames: YearVideoEditorialFrame[] = buildEditorialFrames(plan, progress).sort(
+    (a, b) => a.scale - b.scale,
+  );
 
-  let activeHead: { x: number; y: number } | null = null;
-  // Projected route vertices, fed to the thread so it can bend around them.
-  const obstacles: EditorialThreadObstacle[] = [];
+  let activeHead: { x: number; y: number; reveal: number } | null = null;
   for (const frame of frames) {
     const route = plan.routes[frame.index];
     if (!route || frame.opacity <= 0.012) continue;
@@ -1321,6 +1156,10 @@ function drawEditorialContent(
       horizon: frame.horizon,
     };
 
+    // 0 → 1 while the route inks itself in, 1 once it is finished. A year with a
+    // single ride has no slot cursor, so that route inks with the gather phase.
+    const reveal = routeCount > 1 ? editorialRouteReveal(cursor, frame.index) : gather;
+
     let lineWidth = 1.15 * unit;
     let strokeGlow: string | undefined;
     let blur = 0;
@@ -1332,21 +1171,28 @@ function drawEditorialContent(
       blur = Math.min(4, (1 - frame.depth) * 9) * unit;
     }
 
+    // The far web is the same GPS polyline drawn as a faint thin guide while a
+    // route waits at the back; it dissolves as the ink stroke fills it in, so
+    // the drawing animation stays readable without inventing any extra line.
+    const guideAlpha = frame.opacity * 0.7 * (1 - reveal);
+    if (guideAlpha > 0.012) {
+      strokeEditorialRoute(context, route.points, projection, {
+        color: theme.line,
+        lineWidth: Math.min(lineWidth, 1.15 * unit),
+        alpha: guideAlpha,
+      });
+    }
+
     const result = strokeEditorialRoute(context, route.points, projection, {
       color: theme.line,
       lineWidth,
       alpha: frame.opacity,
       ...(strokeGlow ? { glow: strokeGlow } : {}),
       ...(blur > 0 ? { blur } : {}),
+      reveal,
     });
-    if (frame.active && result.drawn) activeHead = { x: result.endX, y: result.endY };
-
-    if (frame.opacity > 0.05) {
-      const stride = Math.max(1, Math.ceil(route.points.length / 28));
-      for (let index = 0; index < route.points.length; index += stride) {
-        const projected = projectEditorialPoint(route.points[index], projection);
-        obstacles.push({ x: projected.x, y: projected.y, depth: frame.depth });
-      }
+    if (frame.active && result.drawn) {
+      activeHead = { x: result.endX, y: result.endY, reveal };
     }
   }
 
@@ -1360,26 +1206,16 @@ function drawEditorialContent(
     horizon: 0,
   };
 
-  // One continuous living thread from just above the text block up into the
-  // depth of the web. Its sway phase rides the slow-motion journey cursor, so
-  // the S-curve breathes slower around milestones, and it dissolves as the
-  // finale takes over.
-  const threadAlpha = 1 - smoothstep(0.02, 0.6, finale);
-  if (threadAlpha > 0.01 && chronologicalFrames.length > 0) {
-    const phase = cursor * THREAD_PHASE_PER_SLOT + progress * THREAD_PHASE_BASE;
-    const anchors = buildEditorialThread(
-      { centerX, radius, height },
-      { phase, obstacles },
-    );
-    drawEditorialThread(context, anchors, {
-      color: threadColor,
-      unit,
-      alpha: threadAlpha * 0.95,
-    });
-  }
-
   if (activeHead) {
-    drawRouteHead(context, activeHead.x, activeHead.y, 6.4 * unit, headColor, 1, false);
+    drawEditorialRouteHead(
+      context,
+      activeHead.x,
+      activeHead.y,
+      6.4 * unit,
+      headColor,
+      theme.line,
+      smoothstep(0, 0.06, activeHead.reveal),
+    );
   }
 
   // Finale — the longest ride is redrawn thick on top of the settled stack.
@@ -1393,7 +1229,7 @@ function drawEditorialContent(
       reveal,
     });
     if (result.drawn && reveal > 0.96) {
-      drawRouteHead(context, result.endX, result.endY, 7 * unit, headColor, 1, false);
+      drawEditorialRouteHead(context, result.endX, result.endY, 7 * unit, headColor, theme.line);
     }
   }
 

@@ -590,10 +590,9 @@ export function milestoneRouteIndices(plan: YearVideoPlan): number[] {
 }
 
 /**
- * Route-slot cursor for the depth web and the weaving thread: `0` at the first
- * route, `routeCount` just past the last one. It stretches the
- * `0 → routeCount - 1` journey position back over full slots so the final route
- * still gets its own airtime.
+ * Route-slot cursor for the depth web: `0` at the first route, `routeCount`
+ * just past the last one. It stretches the `0 → routeCount - 1` journey position
+ * back over full slots so the final route still gets its own airtime.
  */
 export function editorialSlotCursor(plan: YearVideoPlan, journeyProgress: number): number {
   const count = plan.routes.length;
@@ -601,6 +600,19 @@ export function editorialSlotCursor(plan: YearVideoPlan, journeyProgress: number
   const journey = mapJourneyProgress(journeyProgress, count, milestoneRouteIndices(plan));
   return (journey / (count - 1)) * count;
 }
+
+/**
+ * Progressive drawing amount (`0 → 1`) of one route: the route under the cursor
+ * inks itself from its first point to its last, a finished route stays fully
+ * drawn and an upcoming one is still blank. Because the slot cursor advances
+ * continuously, route `i` reaches `1` exactly when route `i + 1` starts at `0`,
+ * so the hand-off between two routes never leaves an empty frame.
+ */
+export function editorialRouteReveal(cursor: number, routeIndex: number): number {
+  if (!Number.isFinite(cursor) || !Number.isFinite(routeIndex)) return 0;
+  return clamp01(cursor - routeIndex);
+}
+
 /** Most recent routes kept in the pseudo-depth web; older ones fall away. */
 export const EDITORIAL_STACK_MAX = 40;
 /** Depth of the camera plane; `1` is sharp, `> 1` is behind, `< 1` has passed. */
