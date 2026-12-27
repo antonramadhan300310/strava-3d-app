@@ -213,6 +213,22 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     (badge PRO) ada di footer `YearInSportSheet` di samping Simpan/Bagikan. Tes:
     `npm run test:yearvideo`. OTA-safe: tanpa perubahan `android/`, `capacitor.config.ts`, atau
     dependency (`mp4box`/`mp4-muxer` sudah ada).
+19. **Upgrade Editorial Journey → *3D Z-Depth Editorial*** — `yearVideoPlan.ts` kini juga menjadi
+    model kedalaman murni: `editorialPerspective(depth)` memetakan `z` ke skala `1/z` + horizon
+    (rute jauh naik ke atas), dan `buildEditorialFrames(plan, progress)` memberi tiap rute `z`
+    virtual — rute mendatang `z > 1` kecil/tipis di belakang membentuk jaring, rute aktif `z ≈ 1`
+    tajam, rute yang baru lewat `z < 1` membesar cepat (zoom past camera) dan memudar, lalu finale
+    (75–100 %) menarik seluruh tumpukan ke depth yang rapi dengan sedikit *tilt*. `yearVideoExporter.ts`
+    menggambar jaring itu dengan `quadraticCurveTo` antar titik tengah (polyline kini sampai **140**
+    titik), tinta merah senada **`#D92B1B`** (opacity 0.25–0.45) pada tema Cream, *blur* `ctx.filter`
+    untuk rute yang lewat (fallback stroke lebar transparan bila filter tak tersedia), glow +
+    **titik ujung hitam solid** (putih di tema Dark) pada rute aktif dan rute terjauh di finale.
+    Tata letak editorial diubah rata kiri: header `2026` monospace + bulan berjalan / `22 NOV, 20,4 KM`
+    merah saat finale, baris milestone (judul bold + tanggal merah), hero KM besar + unit `km` merah,
+    dan tiga kolom stat monospace (`N sesi`, `H jam`, `+E m elevasi`). Tes `npm run test:yearvideo`
+    diperluas (frame aktif/future/passed/finale). OTA-safe: hanya JS/TS, tanpa `android/`,
+    `capacitor.config.ts`, `package.json`, atau dependency baru.
+
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting
 

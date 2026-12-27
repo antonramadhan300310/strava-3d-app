@@ -33,10 +33,14 @@ async function transpile(name) {
 await transpile('yearVideoPlan');
 const planModule = await import(pathToFileURL(path.join(tempDir, 'yearVideoPlan.mjs')).href);
 const {
+  EDITORIAL_GATHER_END,
   YEAR_VIDEO_MAX_ROUTE_POINTS,
   YEAR_VIDEO_MONTHS_UPPER,
+  buildEditorialFrames,
   buildYearVideoPlan,
+  editorialPerspective,
   formatYearVideoDayLabel,
+  formatYearVideoDayTitle,
   formatYearVideoKm,
   interpolateYearVideoCumulative,
   normalizeRouteToUnitBox,
@@ -150,10 +154,12 @@ await check('month table and short labels use the Indonesian uppercase form', ()
   assert.equal(YEAR_VIDEO_MONTHS_UPPER[7], 'AGU');
   const agosto = new Date(2026, 7, 30, 12, 0, 0);
   assert.equal(formatYearVideoDayLabel(agosto), '30 AGU');
+  assert.equal(formatYearVideoDayTitle(agosto), '30 Agu');
   assert.equal(formatYearVideoKm(30), '30,0');
   assert.equal(formatYearVideoKm(1240.4), '1.240');
   const longest = plan.routes[2];
   assert.equal(longest.dayLabel, '20 MAR');
+  assert.equal(longest.dayTitle, '20 Mar');
   assert.equal(longest.label, '20 MAR, 45,0 KM');
 });
 
@@ -212,6 +218,7 @@ await check('degenerate routes collapse to the centre instead of NaN', () => {
 });
 
 await check('heavy polylines are downsampled and keep both ends', () => {
+  assert.ok(YEAR_VIDEO_MAX_ROUTE_POINTS >= 120, 'editorial smoothing needs a denser polyline');
   const many = [];
   for (let index = 0; index < 900; index += 1) {
     many.push([107.6 + index * 0.00002, -6.9 + Math.sin(index / 12) * 0.0006, 0]);
@@ -358,6 +365,91 @@ await check('a route without a stored distance falls back to its polyline length
     2026,
   );
   assert.ok(noDistance.routes[0].distanceKm > 0, 'polyline distance was not derived');
+});
+
+await check('editorial perspective clamps the virtual Z and drifts far routes up', () => {
+  const camera = editorialPerspective(1);
+  assert.equal(camera.depth, 1);
+  assert.equal(camera.scale, 1);
+  assert.equal(camera.horizon, 0);
+
+  const far = editorialPerspective(99);
+  assert.ok(far.depth <= 2.8, 'far depth was not clamped');
+  assert.ok(far.scale < 1, 'far routes must shrink');
+  assert.ok(far.horizon < 0, 'far routes must sit above the horizon');
+
+  const near = editorialPerspective(0.01);
+  assert.ok(near.depth >= 0.16, 'near depth was not clamped');
+  assert.ok(near.scale > 1, 'passed routes must grow past the camera');
+});
+
+await check('editorial web keeps the active route on the camera plane', () => {
+  const progress = 0.36;
+  const frames = buildEditorialFrames(plan, progress);
+  assert.ok(frames.length > 0);
+
+  const active = frames.filter((frame) => frame.active);
+  assert.equal(active.length, 1, 'exactly one route is active at a time');
+  const activeFrame = active[0];
+  assert.equal(activeFrame.index, yearVideoRouteAtProgress(plan, progress / EDITORIAL_GATHER_END).index);
+  assert.ok(activeFrame.depth >= 1 && activeFrame.depth <= 1.25, 'active z must sit near 1');
+  assert.ok(activeFrame.opacity >= 0.99, 'active route must be sharp');
+  assert.ok(activeFrame.scale >= 0.8 && activeFrame.scale <= 1, 'active scale near the camera');
+});
+
+await check('editorial web recedes upcoming routes and blows past finished ones', () => {
+  const progress = 0.36;
+  const frames = buildEditorialFrames(plan, progress);
+  const active = frames.find((frame) => frame.active);
+  const upcoming = frames.filter((frame) => frame.index > active.index);
+  assert.ok(upcoming.length > 0);
+  for (const frame of upcoming) {
+    assert.ok(frame.depth > active.depth, 'upcoming route is not behind the active one');
+    assert.ok(frame.opacity < active.opacity, 'upcoming route is not faint');
+    assert.ok(frame.scale < 1, 'upcoming route is not smaller');
+    assert.ok(!frame.passed && !frame.active);
+  }
+
+  const passed = frames.filter((frame) => frame.passed);
+  assert.ok(passed.length > 0);
+  for (const frame of passed) {
+    assert.ok(frame.depth < 1, 'passed route did not cross the camera plane');
+    assert.ok(frame.opacity <= 1, 'passed opacity out of range');
+    assert.ok(frame.scale >= 1, 'passed route must grow');
+  }
+  // The most recent of the passed routes is the brightest and the least blown up.
+  const recent = passed.reduce((best, frame) => (frame.opacity > best.opacity ? frame : best));
+  const oldest = passed.reduce((worst, frame) => (frame.opacity < worst.opacity ? frame : worst));
+  assert.ok(recent.opacity >= oldest.opacity, 'passed routes must thin out with time');
+  assert.ok(recent.scale <= oldest.scale, 'older routes must be blown up further');
+});
+
+await check('editorial finale settles a tidy tilted stack with an opaque ink web', () => {
+  const frames = buildEditorialFrames(plan, 0.92);
+  assert.equal(frames.length, plan.routes.length);
+  assert.ok(frames.every((frame) => !frame.active && !frame.passed), 'finale froze a live state');
+  for (let index = 1; index < frames.length; index += 1) {
+    assert.ok(
+      frames[index - 1].depth >= frames[index].depth,
+      'older routes must sit deeper in the finale stack',
+    );
+    assert.ok(
+      frames[index - 1].opacity >= 0.28 && frames[index - 1].opacity <= 0.42 + 1e-9,
+      'finale web opacity left the 0.25–0.45 ink range',
+    );
+  }
+  const whole = frames.every(
+    (frame) => frame.flatten < 1 && frame.flatten > 0.8 && frame.scale <= 1,
+  );
+  assert.ok(whole, 'finale tilt / pull-back missing');
+  const newest = frames[frames.length - 1];
+  assert.equal(newest.depth, 1);
+  assert.ok(newest.opacity > 0.8, 'newest route must stay bright in the finale');
+});
+
+await check('empty plan produces no editorial frames', () => {
+  const empty = buildYearVideoPlan([], 2026);
+  assert.deepEqual(buildEditorialFrames(empty, 0.4), []);
 });
 
 await rm(tempDir, { recursive: true, force: true });
