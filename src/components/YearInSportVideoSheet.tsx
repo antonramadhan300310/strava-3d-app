@@ -32,7 +32,6 @@ import {
   YEAR_VIDEO_ACCENTS,
   YEAR_VIDEO_BACKGROUNDS,
   YEAR_VIDEO_BITRATE,
-  YEAR_VIDEO_DURATIONS,
   YEAR_VIDEO_FPS,
   YEAR_VIDEO_HEIGHT,
   YEAR_VIDEO_TEMPLATES,
@@ -40,6 +39,7 @@ import {
   YEAR_VIDEO_WIDTH,
   exportYearVideoMp4,
   renderYearVideoFrame,
+  resolveYearVideoDuration,
   type YearVideoAccent,
   type YearVideoBackground,
   type YearVideoExportStage,
@@ -117,7 +117,11 @@ export default function YearInSportVideoSheet({ activities, year, onClose, onNot
   const playingRef = useRef(playing);
   const percentRef = useRef(0);
 
-  const duration = YEAR_VIDEO_DURATIONS[template];
+  const duration = useMemo(
+    () => resolveYearVideoDuration(template, plan.routes.length),
+    [template, plan.routes.length],
+  );
+  const durationLabel = duration.toLocaleString('id-ID', { maximumFractionDigits: 1 });
 
   useEffect(() => {
     playingRef.current = playing;
@@ -683,7 +687,11 @@ export default function YearInSportVideoSheet({ activities, year, onClose, onNot
                           {option.hint}
                         </span>
                         <span className="mt-1 block text-[9px] font-bold text-[#A3E635]">
-                          {YEAR_VIDEO_DURATIONS[value]} detik
+                          {resolveYearVideoDuration(value, plan.routes.length).toLocaleString(
+                            'id-ID',
+                            { maximumFractionDigits: 1 },
+                          )}{' '}
+                          detik
                         </span>
                       </button>
                     );
@@ -884,7 +892,7 @@ export default function YearInSportVideoSheet({ activities, year, onClose, onNot
                 className="flex items-center justify-center gap-2 rounded-2xl bg-[#A3E635] py-3 text-sm font-bold text-[#0D1112] shadow-xl transition active:scale-[0.98]"
               >
                 <Clapperboard size={18} />
-                Ekspor Video MP4 ({duration} dtk)
+                Ekspor Video MP4 ({durationLabel} dtk)
               </button>
             </div>
           )}
@@ -928,7 +936,7 @@ export default function YearInSportVideoSheet({ activities, year, onClose, onNot
               </p>
               <p className="mt-1 text-[11px] tabular-nums text-slate-400">
                 {formatFileSize(result.size)} • {YEAR_VIDEO_TEMPLATES[template].label} •{' '}
-                {YEAR_VIDEO_DURATIONS[template]} dtk
+                {durationLabel} dtk
               </p>
             </div>
           </div>

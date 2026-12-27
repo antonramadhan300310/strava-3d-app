@@ -228,6 +228,20 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     dan tiga kolom stat monospace (`N sesi`, `H jam`, `+E m elevasi`). Tes `npm run test:yearvideo`
     diperluas (frame aktif/future/passed/finale). OTA-safe: hanya JS/TS, tanpa `android/`,
     `capacitor.config.ts`, `package.json`, atau dependency baru.
+20. **Upgrade Editorial Journey → Durasi Dinamis + *3D Weaving Thread* + Slow-Motion** —
+    `yearVideoPlan.ts` menambah `computeEditorialDurationSec(routeCount)` (≈0.85 dtk/rute + 4 dtk
+    finale, clamp **12–60 dtk**) dan `mapJourneyProgress(linearProgress, routeCount, milestoneIndices)`
+    yang membalik profil kecepatan (puncak **2.2×** di sekitar rute milestone + *ease-out* di akhir)
+    menjadi `routeCursor` `0 → routeCount - 1` yang selalu monotonik naik; `editorialSlotCursor`
+    meregangkannya kembali ke slot penuh agar rute terakhir tetap kebagian layar. `yearVideoExporter.ts`
+    memakai `resolveYearVideoDuration(template, routeCount)` untuk `exportYearVideoMp4` dan
+    menggambar **satu benang merah 3D** (Catmull-Rom, anchor organik `x/y/z`, proyeksi `scale ∝ 1/z`)
+    yang datang dari bawah-depan (tebal + glow, *depth-of-field*), meliuk menembus tiap rute, menyisakan
+    lanjutan tipis di belakang kepala aktif, lalu menyatu ke rute terjauh saat finale. `YearInSportVideoSheet`
+    memakai durasi dinamis pada label template, scrubber, tombol ekspor, dan ringkasan selesai
+    (`route-grid` tetap 12 dtk). Tes `npm run test:yearvideo` diperluas (clamp durasi, monotonisitas
+    cursor, laju milestone lebih lambat). OTA-safe: hanya JS/TS, tanpa `android/`,
+    `capacitor.config.ts`, `package.json`, atau dependency baru.
 
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting

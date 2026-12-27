@@ -491,6 +491,116 @@ export function interpolateYearVideoCumulative(
 
 /** Share of the clip that lays the routes down before the finale zoom-out. */
 export const EDITORIAL_GATHER_END = 0.75;
+/** Editorial clip bounds; a long year stretches the clip, a short one stays punchy. */
+export const EDITORIAL_MIN_DURATION_SEC = 12;
+export const EDITORIAL_MAX_DURATION_SEC = 60;
+const EDITORIAL_SECONDS_PER_ROUTE = 0.85;
+const EDITORIAL_FINALE_SECONDS = 4;
+/** Peak slow-motion factor around a milestone route. */
+export const EDITORIAL_MILESTONE_SLOWMO = 2.2;
+/** Half-width of the slow-motion bump, measured in route slots. */
+const EDITORIAL_MILESTONE_RADIUS = 0.9;
+/** Ease-out settling the cursor onto the last route before the finale. */
+const EDITORIAL_JOURNEY_EASE_POWER = 1.35;
+const JOURNEY_INTEGRAL_SAMPLES = 256;
+
+/**
+ * Clip length for the editorial template: ~0.85 s per route plus a fixed 4 s
+ * finale, floored at 12 s and capped at 60 s.
+ */
+export function computeEditorialDurationSec(routeCount: number): number {
+  const count = Number.isFinite(routeCount) ? Math.max(0, Math.floor(routeCount)) : 0;
+  const raw =
+    Math.round((count * EDITORIAL_SECONDS_PER_ROUTE + EDITORIAL_FINALE_SECONDS) * 10) / 10;
+  return Math.min(EDITORIAL_MAX_DURATION_SEC, Math.max(EDITORIAL_MIN_DURATION_SEC, raw));
+}
+
+/**
+ * Cinematic time-remapping for the journey phase (`0 → 1`, before the finale).
+ *
+ * The linear progress is inverted through a speed profile that peaks at
+ * `EDITORIAL_MILESTONE_SLOWMO` around every milestone route, so equal progress
+ * steps advance the cursor ~2.2× slower there and the camera dwells while a
+ * milestone title is on screen. The profile also eases out at the end so the
+ * camera settles onto the last route instead of snapping into the finale.
+ * Always non-decreasing and pinned to `0` and `routeCount - 1`.
+ */
+export function mapJourneyProgress(
+  linearProgress: number,
+  routeCount: number,
+  milestoneIndices: readonly number[] = [],
+): number {
+  const count = Number.isFinite(routeCount) ? Math.floor(routeCount) : 0;
+  if (count <= 1) return 0;
+  const span = count - 1;
+  const p = clamp01(linearProgress);
+  const eased = 1 - (1 - p) ** EDITORIAL_JOURNEY_EASE_POWER;
+
+  const marks: number[] = [];
+  for (const raw of milestoneIndices) {
+    if (!Number.isFinite(raw)) continue;
+    const mark = Math.min(span, Math.max(0, raw));
+    if (!marks.includes(mark)) marks.push(mark);
+  }
+
+  // Progress consumed per cursor unit: peaking at EDITORIAL_MILESTONE_SLOWMO
+  // around a milestone, so the inverted mapping slows the cursor there.
+  const speedAt = (cursor: number): number => {
+    let weight = 0;
+    for (const mark of marks) {
+      const distance = Math.abs(cursor - mark);
+      if (distance >= EDITORIAL_MILESTONE_RADIUS) continue;
+      const falloff = 1 - distance / EDITORIAL_MILESTONE_RADIUS;
+      weight = Math.max(weight, falloff * falloff);
+    }
+    return 1 + (EDITORIAL_MILESTONE_SLOWMO - 1) * weight;
+  };
+
+  const step = span / JOURNEY_INTEGRAL_SAMPLES;
+  const cumulative = new Float64Array(JOURNEY_INTEGRAL_SAMPLES + 1);
+  for (let index = 1; index <= JOURNEY_INTEGRAL_SAMPLES; index += 1) {
+    const from = speedAt((index - 1) * step);
+    const to = speedAt(index * step);
+    cumulative[index] = cumulative[index - 1] + ((from + to) / 2) * step;
+  }
+  const total = cumulative[JOURNEY_INTEGRAL_SAMPLES];
+  if (!(total > 0)) return eased * span;
+
+  // Invert the cumulative distance: equal progress steps advance less cursor
+  // wherever the speed profile is slow.
+  const target = eased * total;
+  let low = 0;
+  let high = JOURNEY_INTEGRAL_SAMPLES;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (cumulative[mid] < target) low = mid + 1;
+    else high = mid;
+  }
+  const upper = Math.max(1, low);
+  const lower = upper - 1;
+  const segment = cumulative[upper] - cumulative[lower];
+  const local = segment > 0 ? clamp01((target - cumulative[lower]) / segment) : 0;
+  const cursor = ((lower + local) / JOURNEY_INTEGRAL_SAMPLES) * span;
+  return Math.min(span, Math.max(0, cursor));
+}
+
+/** Milestone route indices in chronological order, ready for `mapJourneyProgress`. */
+export function milestoneRouteIndices(plan: YearVideoPlan): number[] {
+  return plan.milestones.map((milestone) => milestone.routeIndex);
+}
+
+/**
+ * Route-slot cursor for the depth web and the weaving thread: `0` at the first
+ * route, `routeCount` just past the last one. It stretches the
+ * `0 → routeCount - 1` journey position back over full slots so the final route
+ * still gets its own airtime.
+ */
+export function editorialSlotCursor(plan: YearVideoPlan, journeyProgress: number): number {
+  const count = plan.routes.length;
+  if (count <= 1) return 0;
+  const journey = mapJourneyProgress(journeyProgress, count, milestoneRouteIndices(plan));
+  return (journey / (count - 1)) * count;
+}
 /** Most recent routes kept in the pseudo-depth web; older ones fall away. */
 export const EDITORIAL_STACK_MAX = 40;
 /** Depth of the camera plane; `1` is sharp, `> 1` is behind, `< 1` has passed. */
@@ -578,7 +688,7 @@ export function buildEditorialFrames(
   const p = clamp01(progress);
   const gather = clamp01(p / EDITORIAL_GATHER_END);
   const finale = clamp01((p - EDITORIAL_GATHER_END) / (1 - EDITORIAL_GATHER_END));
-  const cursor = gather * count;
+  const cursor = editorialSlotCursor(plan, gather);
   const settle = smoothstep01(0, 0.32, finale);
   const pullBack = 1 - EDITORIAL_CAMERA_PULLBACK * smoothstep01(0, 1, finale);
   const flatten = 1 - 0.14 * smoothstep01(0, 1, finale);
