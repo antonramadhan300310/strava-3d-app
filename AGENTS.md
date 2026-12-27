@@ -448,14 +448,15 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   (12 s — liquid year fill via `ctx.clip()` over a wave path, running total KM, top/bottom bands of
   the rider's own mini-routes with the longest in a second accent, then the activity/hour/elevation
   stats and a clean finale) and **Editorial Journey** (12–60 s via `resolveYearVideoDuration`
-  — chronological routes driving a 3D Z-depth ink web: far routes small/faint behind, the active
-  one sharp with a soft glow and a solid ink head dot, finished ones blurred past the camera; a
-  **red 3D weaving thread** of Catmull-Rom anchors enters from the near bottom (thick + glow for
-  depth-of-field), curves through every route, keeps a faint continuation behind the head and
-  merges onto the longest ride as the finale takes over; the header is the monospace year plus
-  the running month, or the longest ride `22 NOV, 20,4 KM` in the finale, over a left-aligned
-  hero KM + `km` unit and three monospace stat columns, closing on a zoom-out that relights the
-  longest route). Route Grid backgrounds are gallery video
+  — chronological routes driving a 3D Z-depth ink web with **no extra line**: `editorialRouteReveal`
+  inks the route under the cursor from its first point to its last (`0 → 100 %`) while upcoming
+  routes wait small/faint behind (the same GPS polyline as a thin guide that dissolves as the ink
+  fills it in), the active one stays sharp with a soft glow and a solid ink head dot (black on
+  Cream, white on Dark) that rides the growing tip, and finished ones are blown up + blurred past
+  the camera; route `i` completes exactly when `i + 1` starts, so the hand-off never leaves an
+  empty frame; the header is the monospace year plus the running month, or the longest ride
+  `22 NOV, 20,4 KM` in the finale, over a left-aligned hero KM + `km` unit and three monospace
+  stat columns, closing on a zoom-out that relights the longest route). Route Grid backgrounds are gallery video
   (`mp4box` demux → `VideoDecoder` → cover-fit canvas, AAC/Opus passed through with
   `addAudioChunkRaw`, `<video>`+seek silent fallback), gallery photo, or the dark ALLMOVA gradient;
   accents Lime/Sunset/White; editorial themes Cream/Dark. The sheet (`fixed z-[95]`, stages
@@ -843,13 +844,14 @@ Recently shipped and stable on `main`:
   for Editorial. `YearInSportVideoSheet` adds a live preview, scrubber, template/accent/background
   pickers and save/share; the **🎬 Buat Video Rekap** button lives in `YearInSportSheet`. OTA-safe:
   JS/TS only. Tests: `npm run test:yearvideo`.
-- **Editorial Journey 2.0: durasi dinamis + benang merah 3D + slow-motion** —
-  `computeEditorialDurationSec(routeCount)` (≈0.85 s/rute + 4 s finale, 12–60 s) drives both the
-  preview and `exportYearVideoMp4`; `mapJourneyProgress` remaps the linear journey into a
-  non-decreasing route cursor with 2.2× slow-motion around milestone routes and an ease-out before
-  the finale; the exporter weaves one continuous Catmull-Rom **red thread** through organic 3D
-  anchors (near end thick + glow) that merges onto the longest ride in the finale. OTA-safe:
-  JS/TS only. Tests: `npm run test:yearvideo`.
+- **Editorial Journey 3.0: rute GPS digambar progresif (tanpa benang tambahan)** —
+  the *3D weaving thread* is gone: `editorialRouteReveal(cursor, index)` inks each route from
+  `0 → 100 %` while it sits on the camera plane, the far web is the same GPS polyline as a thin
+  guide that dissolves as the ink fills in, and the solid head dot (black on Cream, white on Dark)
+  rides the growing tip with a soft halo. Route `i` completes exactly when `i + 1` starts, so the
+  estafet never leaves an empty frame; the dynamic duration (`computeEditorialDurationSec`, ≤ 60 s),
+  `mapJourneyProgress` slow-motion, the palette/typography and the 4 s finale are untouched.
+  OTA-safe: JS/TS only. Tests: `npm run test:yearvideo`.
 - **Tahap 2: Deteksi Segmen Tanjakan (Cat 1–4 / HC) & ClimbPro Live** — `src/lib/climbDetection.ts`
   scores every significant climb from the existing `routeAnalysis` samples (≥ 350 m, ≥ 3%, ≥ 25 m
   gain, dips < 150 m merged), classifies it (`Tanjakan` → `Cat 4` → … → `HC`) and powers

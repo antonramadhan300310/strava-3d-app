@@ -235,12 +235,28 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     menjadi `routeCursor` `0 → routeCount - 1` yang selalu monotonik naik; `editorialSlotCursor`
     meregangkannya kembali ke slot penuh agar rute terakhir tetap kebagian layar. `yearVideoExporter.ts`
     memakai `resolveYearVideoDuration(template, routeCount)` untuk `exportYearVideoMp4` dan
-    menggambar **satu benang merah 3D** (Catmull-Rom, anchor organik `x/y/z`, proyeksi `scale ∝ 1/z`)
-    yang datang dari bawah-depan (tebal + glow, *depth-of-field*), meliuk menembus tiap rute, menyisakan
-    lanjutan tipis di belakang kepala aktif, lalu menyatu ke rute terjauh saat finale. `YearInSportVideoSheet`
+    menggambar satu benang merah 3D (Catmull-Rom) yang meliuk menembus tiap rute (sudah **dihapus**
+    di entri 21). `YearInSportVideoSheet`
     memakai durasi dinamis pada label template, scrubber, tombol ekspor, dan ringkasan selesai
     (`route-grid` tetap 12 dtk). Tes `npm run test:yearvideo` diperluas (clamp durasi, monotonisitas
     cursor, laju milestone lebih lambat). OTA-safe: hanya JS/TS, tanpa `android/`,
+    `capacitor.config.ts`, `package.json`, atau dependency baru.
+21. **Editorial Journey 3.0 — benang tambahan dihapus, rute GPS digambar progresif** —
+    `yearVideoExporter.ts` tidak lagi punya *3D weaving thread* (tipe `EditorialThreadAnchor`,
+    `threadCatmullRom`, `buildEditorialThread`, `drawEditorialThread`, konstanta `THREAD_*`, dan
+    array `obstacles` ikut dihapus), jadi tidak ada garis buatan di luar polyline GPS user.
+    `yearVideoPlan.ts` menambah `editorialRouteReveal(cursor, routeIndex) = clamp01(cursor - index)`:
+    rute yang sedang fokus (`z ≈ 1`) digambar **0 → 100 %** mengikuti `routeCursor`, rute yang sudah
+    lewat tetap penuh, dan rute mendatang masih kosong. Jaring jauh tetap ada sebagai *guide trace*
+    polyline yang sama (tipis, `alpha × 0.7 × (1 − reveal)`) dan menghilang saat tinta mengisi rute,
+    sehingga animasi menggambar tetap terbaca. Karena `reveal(i) = 1` tepat ketika
+    `reveal(i + 1) = 0`, estafet antar rute rapat tanpa frame kosong: rute `i` langsung membesar +
+    *blur* melewati kamera sementara `i + 1` mulai digambar. Kepala rute (`drawEditorialRouteHead`)
+    memakai titik solid hitam (Cream) / putih (Dark) + halo radial. Durasi dinamis, slow-motion
+    `mapJourneyProgress`, palet `#D92B1B`/`#A3E635`, tipografi rata kiri, dan finale 4 dtk tidak
+    berubah. Tahun dengan satu rute memakai `gather` sebagai reveal karena `editorialSlotCursor`
+    selalu `0`. Tes `npm run test:yearvideo` diperluas (reveal per slot, hand-off, monotonisitas,
+    hanya satu rute yang setengah jadi). OTA-safe: hanya JS/TS, tanpa `android/`,
     `capacitor.config.ts`, `package.json`, atau dependency baru.
 
 

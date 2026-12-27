@@ -40,6 +40,7 @@ const {
   buildYearVideoPlan,
   computeEditorialDurationSec,
   editorialPerspective,
+  editorialRouteReveal,
   editorialSlotCursor,
   formatYearVideoDayLabel,
   formatYearVideoDayTitle,
@@ -428,6 +429,61 @@ await check('editorial web recedes upcoming routes and blows past finished ones'
   const oldest = passed.reduce((worst, frame) => (frame.opacity < worst.opacity ? frame : worst));
   assert.ok(recent.opacity >= oldest.opacity, 'passed routes must thin out with time');
   assert.ok(recent.scale <= oldest.scale, 'older routes must be blown up further');
+});
+
+await check('editorial route reveal inks one route at a time without a gap', () => {
+  // Blank before its slot, inking inside it, complete once it flew past.
+  assert.equal(editorialRouteReveal(2.4, 3), 0, 'an upcoming route must still be blank');
+  assert.ok(
+    Math.abs(editorialRouteReveal(2.4, 2) - 0.4) < 1e-9,
+    'the route under the cursor inks partially',
+  );
+  assert.equal(editorialRouteReveal(2.4, 1), 1, 'a finished route stays fully drawn');
+  assert.equal(editorialRouteReveal(0, 0), 0, 'the first route starts from zero');
+  assert.equal(editorialRouteReveal(-1, 0), 0, 'a negative cursor cannot ink anything');
+  assert.equal(editorialRouteReveal(Number.NaN, 0), 0);
+  assert.equal(editorialRouteReveal(2, Number.NaN), 0);
+
+  // Hand-off: route `i` reaches 100 % exactly when route `i + 1` starts at 0 %,
+  // so no frame is left without a route being drawn.
+  const count = plan.routes.length;
+  for (let index = 0; index < count - 1; index += 1) {
+    const handoff = editorialRouteReveal(index + 1, index);
+    assert.equal(handoff, 1, 'the outgoing route must be complete at the hand-off');
+    assert.equal(editorialRouteReveal(index + 1, index + 1), 0, 'the next route must start blank');
+  }
+});
+
+await check('editorial reveal grows monotonically and completes by the finale', () => {
+  const count = plan.routes.length;
+  const previous = new Array(count).fill(-1);
+  for (let step = 0; step <= 600; step += 1) {
+    const gather = (step / 600) * 0.999;
+    const cursor = editorialSlotCursor(plan, gather);
+    for (let index = 0; index < count; index += 1) {
+      const reveal = editorialRouteReveal(cursor, index);
+      assert.ok(reveal >= previous[index] - 1e-9, `route ${index} reveal went backwards`);
+      assert.ok(reveal >= 0 && reveal <= 1, `route ${index} reveal out of range`);
+      previous[index] = reveal;
+    }
+  }
+
+  // The gathering phase ends with every route fully inked.
+  const finalCursor = editorialSlotCursor(plan, 1);
+  for (let index = 0; index < count; index += 1) {
+    assert.equal(editorialRouteReveal(finalCursor, index), 1, `route ${index} is not complete`);
+  }
+
+  // Mid-journey the active frame is the only partially drawn route.
+  const progress = 0.36;
+  const cursor = editorialSlotCursor(plan, progress / EDITORIAL_GATHER_END);
+  const frames = buildEditorialFrames(plan, progress);
+  const partial = frames.filter((frame) => {
+    const reveal = editorialRouteReveal(cursor, frame.index);
+    return reveal > 0 && reveal < 1;
+  });
+  assert.equal(partial.length, 1, 'exactly one route is mid-draw');
+  assert.ok(partial[0].active, 'the mid-draw route must be the active one');
 });
 
 await check('editorial finale settles a tidy tilted stack with an opaque ink web', () => {
