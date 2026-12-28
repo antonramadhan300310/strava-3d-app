@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ActivityRecorderState } from '@/hooks/useActivityRecorder';
+import type { BeaconState } from '@/hooks/useBeacon';
 import { useGuideProgress, type GuideProgressState } from '@/hooks/useGuideProgress';
 import { useGearGarage } from '@/hooks/useGearGarage';
 import type { ActivityRecord } from '@/lib/activity';
@@ -36,6 +37,7 @@ import { formatDuration } from '@/lib/metrics';
 import { isRouteVoiceMuted, setRouteVoiceMuted } from '@/lib/routeVoice';
 import { RPE_SCALE, rpeLabel } from '@/lib/powerAndEffort';
 import type { ActivityType } from '@/lib/valhalla';
+import BeaconPanel from '@/components/BeaconPanel';
 import ClimbProBanner from '@/components/ClimbProBanner';
 import SavedRouteSheet from '@/components/SavedRouteSheet';
 import { HikeWaypointCaptureSheet, HikeWaypointQuickList } from '@/components/HikeWaypointSheet';
@@ -77,6 +79,7 @@ function suggestedTitle(activityType: ActivityType): string {
 
 export default function RecordOverlay({
   recorder,
+  beacon,
   guideRoute,
   savedRoutes,
   savedRoutesLoading,
@@ -86,6 +89,7 @@ export default function RecordOverlay({
   onSaveOfflineRoute,
 }: {
   recorder: ActivityRecorderState;
+  beacon: BeaconState;
   guideRoute: GuideRoute | null;
   savedRoutes: ActivityRecord[];
   savedRoutesLoading: boolean;
@@ -416,6 +420,10 @@ export default function RecordOverlay({
               </button>
             )}
           </div>
+        )}
+
+        {recorder.phase !== 'finishing' && (
+          <BeaconPanel beacon={beacon} activityType={recorder.activityType} />
         )}
 
         <div className="mx-auto flex w-full max-w-md items-center gap-2">

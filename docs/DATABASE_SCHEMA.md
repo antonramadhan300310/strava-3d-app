@@ -15,6 +15,7 @@ Backend memakai **Supabase PostgreSQL + PostGIS**. Skema dibentuk oleh enam migr
 | `20261127010000_profile_plan_aliases.sql` | RPC membaca alias kolom plan (`plan_tier`, `expires_at`, dst). |
 | `20261128010000_announcements.sql` | Tabel `announcements` + RLS baca aktif. |
 | `20261221000000_activity_waypoints.sql` | Kolom `activities.waypoints` (jsonb, default `[]`) untuk pos Mode Hike. |
+| `20261228010000_live_beacons.sql` | Tabel `live_beacons` (ALLMOVA Beacon) + RLS baca publik lewat token. |
 
 ---
 
@@ -176,11 +177,29 @@ Broadcast admin untuk ikon lonceng.
 | `is_active` | `boolean` | Hanya baris aktif yang dibaca. |
 | `created_at` / `updated_at` | `timestamptz` | Metadata (trigger `touch_announcements_updated_at`). |
 
-### 2.5 `public.saved_routes` (opsional)
+### 2.5 `public.live_beacons`
+ALLMOVA Beacon — satu baris per sesi berbagi lokasi. Token pada baris ini juga menjadi
+`https://allmova.vercel.app/beacon?t=<token>`; klien hanya membaca link ini, bukan data pribadi lain.
+
+| Kolom | Tipe | Keterangan |
+| --- | --- | --- |
+| `id` | `uuid` PK | — |
+| `token` | `text` unik | Token acak 16–20 karakter alfanumerik (URL-safe). |
+| `user_id` | `uuid` → `auth.users` | Pemilik beacon. |
+| `display_name` | `text` | Nama yang tampil di halaman publik. |
+| `activity_type` | `text` | `cycling`/`run`/`walking`/`hike`. |
+| `status` | `text` | `active` / `paused` / `finished`. |
+| `lat` / `lng` | `double precision` | Posisi terakhir. |
+| `speed_kmh` / `distance_m` / `duration_sec` / `battery_pct` | angka | Metrik terakhir. |
+| `track_points` | `jsonb` | `[[lat, lng], …]`, maksimal 150 titik (di-downsample klien). |
+| `planned_route` | `jsonb` | Rute rencana `[[lat, lng], …]`, maksimal 150 titik. |
+| `expires_at` | `timestamptz` | `created_at + 24 jam`; halaman publik berhenti membaca setelah lewat. |
+
+### 2.6 `public.saved_routes` (opsional)
 Beberapa deployment lama memiliki tabel ini; migrasi menambahkan `user_id`, index, dan RLS bila
 tabelnya ada. Dipakai `delete_own_account()` untuk pembersihan.
 
-### 2.6 `auth.users` (Supabase)
+### 2.7 `auth.users` (Supabase)
 Tabel autentikasi bawaan Supabase. Relasi: `profiles.id` (1:1) dan `activities.user_id` /
 `saved_routes.user_id` (1:N). Menghapus baris `auth.users` menghapus seluruh data turunannya.
 
@@ -243,6 +262,19 @@ akses baca/tulis track.
 | `announcements_read_active` | SELECT | `to anon, authenticated using (is_active = true)` |
 
 `grant select` ke `anon, authenticated`; `revoke insert, update, delete` dari keduanya.
+
+### 5.5 `live_beacons`
+| Policy | Operasi | Aturan |
+| --- | --- | --- |
+| `live_beacons_read_shared` | SELECT | `to anon, authenticated using (expires_at > now())` |
+| `live_beacons_owner_insert` | INSERT | `to authenticated with check (auth.uid() = user_id)` |
+| `live_beacons_owner_update` | UPDATE | `to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id)` |
+| `live_beacons_owner_delete` | DELETE | `to authenticated using (auth.uid() = user_id)` |
+
+Token adalah rahasianya: siapa pun yang memegang link dapat **membaca** baris selama belum
+kedaluwarsa, tetapi hanya pemilik yang dapat menulis. Klien menulis lewat UPDATE biasa (atau
+`upsert` saat start sempat offline); semua kegagalan jaringan diabaikan agar rekaman GPS tidak
+terganggu.
 
 > ⚠️ **Peringatan operasional penting**
 > - Aplikasi klien **tidak pernah** menulis ke `announcements`/`curated_routes`. Role
