@@ -8,6 +8,8 @@
   --allmova-olive: #1e2e16;
   --allmova-lime: #b9f51e;
   --allmova-lime-hover: #a5e012;
+  /* Google Fonts are linked at runtime in layout.tsx; the system stack covers offline. */
+  --font-plus-jakarta: "Plus Jakarta Sans";
 }
 
 html,
