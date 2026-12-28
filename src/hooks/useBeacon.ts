@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  BEACON_LOGIN_REQUIRED_MESSAGE,
+  BEACON_START_FAILED_MESSAGE,
   BEACON_UPDATE_INTERVAL_MS,
-  buildBeaconShareUrl,
   createBeaconToken,
   downsampleLatLngPoints,
   downsamplePlannedRoute,
@@ -199,7 +200,7 @@ export function useBeacon(input: UseBeaconInput) {
     if (sessionRef.current && sessionRef.current.status !== 'finished') return;
     const userId = snapshotRef.current.userId;
     if (!userId) {
-      setNotice('Masuk ke akun ALLMOVA dulu untuk membagikan Beacon.');
+      setNotice(BEACON_LOGIN_REQUIRED_MESSAGE);
       return;
     }
 
@@ -208,36 +209,49 @@ export function useBeacon(input: UseBeaconInput) {
     finishedRef.current = false;
     lastSentAtRef.current = 0;
 
-    // The link appears before the network call: a blank spot must not hide the
-    // token the user needs to copy. The row itself is created by the INSERT or,
-    // if that never lands, by the first update's upsert.
+    const snapshot = snapshotRef.current;
     const token = createBeaconToken();
-    publish({
-      token,
-      shareUrl: buildBeaconShareUrl(token),
-      status: 'active',
-      startedAt: Date.now(),
-    });
-
     try {
-      const started = startBeaconSession({
+      const batteryPct = await readBattery();
+      // The row is created here, with the position known at Start: the link
+      // the user shares is readable before the first GPS update.
+      const started = await startBeaconSession({
         token,
         userId,
-        displayName: snapshotRef.current.displayName,
-        activityType: snapshotRef.current.activityType,
-        plannedRoute: snapshotRef.current.plannedRoute,
+        displayName: snapshot.displayName,
+        activityType: snapshot.activityType,
+        plannedRoute: snapshot.plannedRoute,
+        position: {
+          lat: snapshot.lat,
+          lng: snapshot.lng,
+          speedKmh: snapshot.speedKmh,
+          distanceM: snapshot.distanceM,
+          durationSec: snapshot.durationSec,
+          batteryPct,
+          trackPoints: snapshot.trackPoints,
+        },
       });
-      // First position goes out immediately; later writes follow the GPS
-      // callback at the throttled interval.
-      const synced = await sendUpdate('active', true);
-      const result = await started;
-      if (!result.created && !synced) {
-        setNotice('Beacon siap. Menunggu sinyal untuk mulai membagikan posisi.');
+      if (started.error || !started.created) {
+        // Stay off: a link without a row would show an empty map forever.
+        publish(null);
+        setNotice(started.error ?? BEACON_START_FAILED_MESSAGE);
+        return;
       }
+      publish({
+        token: started.token,
+        shareUrl: started.shareUrl,
+        status: 'active',
+        startedAt: Date.now(),
+      });
+      // Later writes follow the GPS callback at the throttled interval.
+      await sendUpdate('active', true);
+    } catch {
+      publish(null);
+      setNotice(BEACON_START_FAILED_MESSAGE);
     } finally {
       setStarting(false);
     }
-  }, [publish, sendUpdate]);
+  }, [publish, readBattery, sendUpdate]);
 
   const stop = useCallback(async (): Promise<void> => {
     await finish();

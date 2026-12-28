@@ -287,19 +287,27 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     (`${VITE_BEACON_BASE_URL || 'https://allmova.vercel.app/beacon'}?t=<token>`; ada fallback
     `NEXT_PUBLIC_BEACON_BASE_URL`). Tabel `public.live_beacons` (migrasi
     `20261228010000_live_beacons.sql`, RLS baca publik lewat token + tulis hanya pemilik) ditulis
-    oleh `startBeaconSession` / `updateBeaconSession` / `finishBeaconSession`; semua request
-    dibungkus `try/catch` senyap sehingga blank spot gunung tidak pernah mengganggu rekaman. Start
-    offline tetap mengembalikan link, dan update berikutnya memakai `upsert` dengan seluruh
-    `track_points` yang terkumpul (auto catch-up). `src/hooks/useBeacon.ts` dipasang di
+    oleh `startBeaconSession` / `updateBeaconSession` / `finishBeaconSession`. Update posisi
+    dibungkus `try/catch` senyap (blank spot gunung tidak boleh mengganggu rekaman) dan
+    berikutnya memakai `upsert` dengan seluruh `track_points` yang terkumpul (auto catch-up),
+    tetapi **INSERT awal tidak senyap**: user aktif dibaca dari `supabase.auth.getUser()` supaya
+    `user_id` selalu sama dengan `auth.uid()` (syarat RLS), payload memakai kolom persis skema
+    (`token`, `user_id`, `display_name`, `activity_type`, `status`, `lat`, `lng`, `speed_kmh`,
+    `distance_m`, `duration_sec`, `battery_pct`, `track_points`, `planned_route`, `updated_at`,
+    `expires_at`) plus posisi saat Start, dan kegagalan dikembalikan sebagai `{ error }`.
+    `startBeaconSession` tanpa akun/login, tanpa konfigurasi Supabase, atau dengan INSERT yang
+    ditolak tidak pernah memberi link palsu: `useBeacon.start()` hanya mengaktifkan status LIVE
+    setelah baris itu benar-benar ada. `src/hooks/useBeacon.ts` dipasang di
     `AppShell` (bertahan saat pindah tab): pengiriman menempel pada callback GPS
     (`livePosition`) dengan throttle **18 detik** (`BEACON_UPDATE_INTERVAL_MS`), Pause/Auto-Pause
     → `status: 'paused'`, Resume → `active`, Finish disimpan → `finishBeaconSession`, serta
     `planned_route` disertakan saat mengikuti rute. `src/components/BeaconPanel.tsx` menampilkan
     toggle ringkas + badge **Gratis**, indikator LIVE/DIJEDA (titik hijau/merah berkedip), link,
-    tombol **Bagikan via WhatsApp** (`https://wa.me/?text=…`) dan **Salin Link**. OTA-safe:
+    tombol **Bagikan via WhatsApp** (`https://wa.me/?text=…`) dan **Salin Link**, serta pesan
+    error merah (`role="alert"`) saat Beacon gagal aktif — toggle kembali mati. OTA-safe:
     hanya JS/TS + migrasi SQL, tanpa `android/`, `capacitor.config.ts`, `package.json`, atau
     dependency baru. Tes: `node scripts/beacon.test.mjs` (token, downsampling, ukuran payload,
-    URL, start offline, catch-up, finish).
+    URL, kolom + `user_id` = auth, start tanpa akun / INSERT gagal, catch-up, finish).
 
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting

@@ -9,10 +9,14 @@ import { getSupabaseClientOrNull } from './supabase';
  * rewrites the same row from the GPS callback, so the family link follows the
  * rider without any per-viewer request.
  *
- * Every write is best-effort: a blank spot in the mountains must never throw
- * into the recording pipeline. A failed write keeps the in-memory session, and
- * the next interval sends the newest position together with the whole track
- * collected so far (auto catch-up).
+ * Position writes are best-effort: a blank spot in the mountains must never
+ * throw into the recording pipeline. A failed write keeps the in-memory
+ * session, and the next interval sends the newest position together with the
+ * whole track collected so far (auto catch-up).
+ *
+ * The initial INSERT is different: it is the moment the shared link starts
+ * working, so it returns the real error instead of a token that points at
+ * nothing. The UI only goes LIVE once that row exists.
  */
 
 export const BEACON_DEFAULT_BASE_URL = 'https://allmova.vercel.app/beacon';
@@ -37,8 +41,21 @@ export type BeaconRandomBytes = (size: number) => Uint8Array;
 export type BeaconSession = {
   token: string;
   shareUrl: string;
-  /** False when the initial write could not reach Supabase (offline start). */
+  /** True only when the row really exists in `public.live_beacons`. */
   created: boolean;
+  /** Set when the row could not be created; the UI must stay offline. */
+  error?: string;
+};
+
+/** Position known at Start, so the shared link is never an empty map. */
+export type BeaconStartPosition = {
+  lat?: number | null;
+  lng?: number | null;
+  speedKmh?: number | null;
+  distanceM?: number | null;
+  durationSec?: number | null;
+  batteryPct?: number | null;
+  trackPoints?: readonly BeaconLatLng[] | null;
 };
 
 export type BeaconStartInput = {
@@ -46,9 +63,20 @@ export type BeaconStartInput = {
   displayName?: string | null;
   activityType: ActivityType;
   plannedRoute?: readonly BeaconLatLng[] | null;
-  /** Lets the caller show the link before the INSERT leaves the device. */
+  /** Lets the caller reuse a token (retry, tests). */
   token?: string;
+  /** Current fix + stats, written by the INSERT itself. */
+  position?: BeaconStartPosition;
 };
+
+/** Shown when `live_beacons` cannot be written as the signed-in account. */
+export const BEACON_LOGIN_REQUIRED_MESSAGE =
+  'Silakan login terlebih dahulu untuk mengaktifkan Beacon';
+
+export const BEACON_UNCONFIGURED_MESSAGE =
+  'Layanan Beacon belum dikonfigurasi. Hubungi admin aplikasi.';
+
+export const BEACON_START_FAILED_MESSAGE = 'Gagal mengaktifkan Beacon. Coba lagi.';
 
 export type BeaconUpdatePayload = {
   lat?: number | null;
@@ -333,13 +361,17 @@ function payloadToRow(payload: BeaconUpdatePayload): Record<string, unknown> {
   return row;
 }
 
-/**
- * Creates the beacon row and returns the public link immediately, even when
- * the write fails. The local token is what the UI shares; the row is created on
- * the first update that reaches the network.
- */
 const TOKEN_PATTERN = /^[A-Za-z0-9]{16,20}$/;
 
+/**
+ * Creates the beacon row and resolves once Supabase has it.
+ *
+ * The account is read from `supabase.auth.getUser()` rather than from the
+ * caller, because RLS only accepts `user_id = auth.uid()`: a stale profile id
+ * made the INSERT fail with no visible reason. A failure is reported (never
+ * swallowed) so the UI can stay on "Beacon off" instead of sharing a token
+ * that points at no row.
+ */
 export async function startBeaconSession(input: BeaconStartInput): Promise<BeaconSession> {
   const token =
     typeof input.token === 'string' && TOKEN_PATTERN.test(input.token)
@@ -347,8 +379,30 @@ export async function startBeaconSession(input: BeaconStartInput): Promise<Beaco
       : createBeaconToken();
   const shareUrl = buildBeaconShareUrl(token);
   const now = Date.now();
+
+  if (!input.userId) {
+    return { token, shareUrl, created: false, error: BEACON_LOGIN_REQUIRED_MESSAGE };
+  }
+
+  const supabase = getSupabaseClientOrNull();
+  if (!supabase) {
+    return { token, shareUrl, created: false, error: BEACON_UNCONFIGURED_MESSAGE };
+  }
+
+  let userId: string;
+  try {
+    const { data, error } = await supabase.auth.getUser();
+    const user = data?.user;
+    if (error || !user || typeof user.id !== 'string' || user.id.length === 0) {
+      return { token, shareUrl, created: false, error: BEACON_LOGIN_REQUIRED_MESSAGE };
+    }
+    userId = user.id;
+  } catch {
+    return { token, shareUrl, created: false, error: BEACON_LOGIN_REQUIRED_MESSAGE };
+  }
+
   const context: BeaconSessionContext = {
-    userId: input.userId,
+    userId,
     displayName: input.displayName?.trim() ? input.displayName.trim() : null,
     activityType: input.activityType,
     plannedRoute: input.plannedRoute ? downsamplePlannedRoute(input.plannedRoute) : null,
@@ -357,27 +411,58 @@ export async function startBeaconSession(input: BeaconStartInput): Promise<Beaco
   };
   sessionContexts.set(token, context);
 
+  const position = payloadToRow({
+    lat: input.position?.lat,
+    lng: input.position?.lng,
+    speedKmh: input.position?.speedKmh,
+    distanceM: input.position?.distanceM,
+    durationSec: input.position?.durationSec,
+    batteryPct: input.position?.batteryPct,
+    trackPoints: input.position?.trackPoints,
+    status: 'active',
+  });
+
+  // Column names follow `20261228010000_live_beacons.sql` one for one.
+  const row = {
+    token,
+    user_id: userId,
+    display_name: context.displayName,
+    activity_type: context.activityType,
+    status: 'active',
+    lat: position.lat ?? null,
+    lng: position.lng ?? null,
+    speed_kmh: position.speed_kmh ?? null,
+    distance_m: position.distance_m ?? null,
+    duration_sec: position.duration_sec ?? null,
+    battery_pct: position.battery_pct ?? null,
+    track_points: position.track_points ?? [],
+    planned_route: context.plannedRoute,
+    updated_at: toIso(now),
+    expires_at: context.expiresAt,
+  };
+
   try {
-    const supabase = getSupabaseClientOrNull();
-    if (!supabase) return { token, shareUrl, created: false };
-    const { error } = await supabase.from('live_beacons').insert({
+    const { error } = await supabase.from('live_beacons').insert(row);
+    // 23505 = the row already exists (a retried start); the beacon is live.
+    if (error && error.code !== '23505') {
+      sessionContexts.delete(token);
+      return {
+        token,
+        shareUrl,
+        created: false,
+        error: error.message || BEACON_START_FAILED_MESSAGE,
+      };
+    }
+    context.created = true;
+    return { token, shareUrl, created: true };
+  } catch (thrown) {
+    sessionContexts.delete(token);
+    return {
       token,
-      user_id: context.userId,
-      display_name: context.displayName,
-      activity_type: context.activityType,
-      status: 'active',
-      track_points: [],
-      planned_route: context.plannedRoute,
-      created_at: toIso(now),
-      updated_at: toIso(now),
-      expires_at: context.expiresAt,
-    });
-    // An update may have upserted the row while the INSERT was in flight; a
-    // duplicate-key error then still means the beacon exists.
-    context.created = context.created || !error;
-    return { token, shareUrl, created: context.created };
-  } catch {
-    return { token, shareUrl, created: false };
+      shareUrl,
+      created: false,
+      error: thrown instanceof Error && thrown.message ? thrown.message : BEACON_START_FAILED_MESSAGE,
+    };
   }
 }
 

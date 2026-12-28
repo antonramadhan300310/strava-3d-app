@@ -500,9 +500,13 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   (`${import.meta.env.VITE_BEACON_BASE_URL || 'https://allmova.vercel.app/beacon'}?t=<token>`,
   with a `NEXT_PUBLIC_BEACON_BASE_URL` fallback for the Next build) are pure. The
   `startBeaconSession` / `updateBeaconSession` / `finishBeaconSession` writes target
-  `public.live_beacons` (`supabase/migrations/20261228010000_live_beacons.sql`) and never throw:
-  an offline start still returns a link, and the next write upserts the row with the whole
-  accumulated `track_points` (auto catch-up). `useBeacon` is mounted in `AppShell` so a share
+  `public.live_beacons` (`supabase/migrations/20261228010000_live_beacons.sql`). Position writes
+  never throw and retry with the whole accumulated `track_points` (auto catch-up), but the initial
+  INSERT does not: it reads the account from `supabase.auth.getUser()` (so `user_id` always equals
+  `auth.uid()`, which RLS requires), writes exactly the table's columns plus the position known at
+  Start, and returns `{ error }` on failure. `useBeacon.start()` only publishes the LIVE session
+  once that row exists — a failed start stays off and shows the real message in `BeaconPanel`.
+  `useBeacon` is mounted in `AppShell` so a share
   survives a tab switch; it attaches the throttled 18 s writes to the GPS callback
   (`livePosition`), mirrors Pause/Resume into `status`, includes `planned_route` when a guide
   route is followed, and calls `finishBeaconSession` on Finish/save. `BeaconPanel` shows the
