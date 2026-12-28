@@ -1,14 +1,12 @@
 import type { Metadata, Viewport } from "next";
-import { Plus_Jakarta_Sans } from "next/font/google";
 import BootSplash from "@/components/BootSplash";
 import "./globals.css";
 
-const jakarta = Plus_Jakarta_Sans({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
-  variable: "--font-plus-jakarta",
-  display: "swap",
-});
+// Loaded at runtime, not at build time: `next/font/google` fetches and parses the
+// Google CSS during `next build`, which fails offline. `globals.css` keeps the same
+// `--font-plus-jakarta` family with a system fallback for offline/CI builds.
+const GOOGLE_FONTS_HREF =
+  "https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap";
 
 export const metadata: Metadata = {
   title: "ALLMOVA — Every Move Matters",
@@ -32,7 +30,12 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="id">
-      <body className={`${jakarta.variable} ${jakarta.className} antialiased select-none`}>
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link rel="stylesheet" href={GOOGLE_FONTS_HREF} />
+      </head>
+      <body className="antialiased select-none">
         <BootSplash />
         {children}
       </body>

@@ -63,7 +63,7 @@ const FALLBACK_FONT_STACK =
 let cachedCanvasFontStack: string | null = null;
 
 /**
- * Canvas cannot resolve CSS variables, so the next/font family name is read
+ * Canvas cannot resolve CSS variables, so the brand font family is read
  * from the document once and reused for every frame of a video export.
  */
 export function allmovaFontStack(): string {
