@@ -493,6 +493,21 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   `YearInSportSheet` next to Simpan/Bagikan. OTA-safe: JS/TS only, no `android/`,
   `capacitor.config.ts` or dependency change. Tests: `npm run test:yearvideo`.
 
+- `src/lib/beaconService.ts` + `src/hooks/useBeacon.ts` + `src/components/BeaconPanel.tsx`
+  — **ALLMOVA Beacon (Live Location Sharing)**, free for every tier on the Record screen.
+  `createBeaconToken` (16–20 URL-safe alphanumerics, rejection sampling), `downsampleLatLngPoints`
+  (≤150 `[lat, lng]`, first/last kept, invalid fixes dropped) and `buildBeaconShareUrl`
+  (`${import.meta.env.VITE_BEACON_BASE_URL || 'https://allmova.vercel.app/beacon'}?t=<token>`,
+  with a `NEXT_PUBLIC_BEACON_BASE_URL` fallback for the Next build) are pure. The
+  `startBeaconSession` / `updateBeaconSession` / `finishBeaconSession` writes target
+  `public.live_beacons` (`supabase/migrations/20261228010000_live_beacons.sql`) and never throw:
+  an offline start still returns a link, and the next write upserts the row with the whole
+  accumulated `track_points` (auto catch-up). `useBeacon` is mounted in `AppShell` so a share
+  survives a tab switch; it attaches the throttled 18 s writes to the GPS callback
+  (`livePosition`), mirrors Pause/Resume into `status`, includes `planned_route` when a guide
+  route is followed, and calls `finishBeaconSession` on Finish/save. `BeaconPanel` shows the
+  LIVE/DIJEDA dot plus WhatsApp (`wa.me/?text=`) and Salin Link. Tests:
+  `node scripts/beacon.test.mjs`.
 - `src/lib/heatmapCache.ts` — splits every track into ~11 m `segmentKey` buckets and sums how
   often each one was ridden into a `weight` property.
 - `src/lib/heatmapRenderer.ts` — paint for the three heatmap layers: charcoal `casing`
@@ -777,6 +792,7 @@ npm run test:climb          # climb segmentation, gap merging, categories, live 
 npm run test:notifications  # workout reminder schedule + FCM payload/token helpers (scripts/notification-push.test.mjs)
 npm run test:manifest       # Android 13/14 manifest merge, google-services gating, CI secret injection (scripts/android-manifest.test.mjs)
 node scripts/hike-waypoints.test.mjs  # pos numbering, parse/fallback, flyover overlay timing
+node scripts/beacon.test.mjs         # beacon token, 150-point downsample, share URL, offline catch-up
 npm run test:hudvideo       # elapsed→progress, 30 s trim clamp, video↔GPS sync, sample windows (scripts/hud-video.test.mjs)
 npm run test:yearvideo      # year video plan: period filter/labels/sub-periods, chronological order, [-1,1] normalisation, milestones, cumulative counters, monthly running date (scripts/year-video-plan.test.mjs)
 npm test                    # all of the above (the waypoint suite is run separately)

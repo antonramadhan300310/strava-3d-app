@@ -19,6 +19,7 @@ import OtaUpdateManager from '@/components/OtaUpdateManager';
 import AccountGuardModals from '@/components/AccountGuardModals';
 import NotificationBell from '@/components/NotificationBell';
 import { useActivityRecorder } from '@/hooks/useActivityRecorder';
+import { useBeacon } from '@/hooks/useBeacon';
 import { useActivities } from '@/hooks/useActivities';
 import { useHeatmap } from '@/hooks/useHeatmap';
 import { useOfflineActivitySync } from '@/hooks/useOfflineActivitySync';
@@ -83,7 +84,7 @@ function SplashScreen() {
 }
 
 function TrackerApp() {
-  const { isPro, user } = useAuth();
+  const { isPro, user, profile } = useAuth();
   const [tab, setTab] = useState<TabKey>(isPro ? 'routes' : 'record');
   const [paywallOpen, setPaywallOpen] = useState(false);
   const [paywallReason, setPaywallReason] = useState<string | undefined>(undefined);
@@ -108,6 +109,30 @@ function TrackerApp() {
   const builder = useRouteBuilder(mapRef);
   const recorder = useActivityRecorder();
   const activities = useActivities();
+  // Beacon lives above the Record overlay so a running share survives a tab
+  // switch: the GPS callback keeps feeding it while the user browses.
+  const plannedRouteForBeacon = useMemo(
+    () =>
+      guide.activeGuideRoute
+        ? guide.activeGuideRoute.coordinates.map(
+            ([lat, lng]) => [lat, lng] as [number, number],
+          )
+        : null,
+    [guide.activeGuideRoute],
+  );
+  const beacon = useBeacon({
+    userId: user?.id ?? null,
+    displayName: profile?.displayName ?? null,
+    activityType: recorder.activityType,
+    phase: recorder.phase,
+    points: recorder.points,
+    livePosition: recorder.livePosition,
+    distanceMeters: recorder.metrics.distanceMeters,
+    durationSeconds: recorder.metrics.activeSeconds,
+    speedKmh: recorder.metrics.currentSpeedKmh,
+    finished: recorder.finishResult !== null,
+    plannedRoute: plannedRouteForBeacon,
+  });
   const heatmap = useHeatmap(activities.activities, () =>
     setNotice('Belum ada riwayat rute untuk ditampilkan di Heatmap.'),
   );
@@ -413,6 +438,7 @@ function TrackerApp() {
       {isRecord && (
         <RecordOverlay
           recorder={recorder}
+          beacon={beacon}
           guideRoute={guide.activeGuideRoute}
           savedRoutes={savedRoutes}
           savedRoutesLoading={activities.loading}

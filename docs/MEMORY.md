@@ -279,6 +279,28 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     kuartal & bulanan, tanggal berjalan). OTA-safe: hanya JS/TS, tanpa `android/`,
     `capacitor.config.ts`, `package.json`, atau dependency baru.
 
+23. **ALLMOVA Beacon (Live Location Sharing) — gratis untuk semua tier, di layar Record** —
+    `src/lib/beaconService.ts` adalah lapisan data: `createBeaconToken` (16–20 alfanumerik URL-safe
+    dengan rejection sampling), `downsampleLatLngPoints`/`downsampleTrackPoints`/
+    `downsamplePlannedRoute` (maksimal **150** titik `[lat, lng]`, titik pertama & terakhir selalu
+    dipertahankan, fix tidak valid dibuang, pembulatan 5 desimal) dan `buildBeaconShareUrl`
+    (`${VITE_BEACON_BASE_URL || 'https://allmova.vercel.app/beacon'}?t=<token>`; ada fallback
+    `NEXT_PUBLIC_BEACON_BASE_URL`). Tabel `public.live_beacons` (migrasi
+    `20261228010000_live_beacons.sql`, RLS baca publik lewat token + tulis hanya pemilik) ditulis
+    oleh `startBeaconSession` / `updateBeaconSession` / `finishBeaconSession`; semua request
+    dibungkus `try/catch` senyap sehingga blank spot gunung tidak pernah mengganggu rekaman. Start
+    offline tetap mengembalikan link, dan update berikutnya memakai `upsert` dengan seluruh
+    `track_points` yang terkumpul (auto catch-up). `src/hooks/useBeacon.ts` dipasang di
+    `AppShell` (bertahan saat pindah tab): pengiriman menempel pada callback GPS
+    (`livePosition`) dengan throttle **18 detik** (`BEACON_UPDATE_INTERVAL_MS`), Pause/Auto-Pause
+    → `status: 'paused'`, Resume → `active`, Finish disimpan → `finishBeaconSession`, serta
+    `planned_route` disertakan saat mengikuti rute. `src/components/BeaconPanel.tsx` menampilkan
+    toggle ringkas + badge **Gratis**, indikator LIVE/DIJEDA (titik hijau/merah berkedip), link,
+    tombol **Bagikan via WhatsApp** (`https://wa.me/?text=…`) dan **Salin Link**. OTA-safe:
+    hanya JS/TS + migrasi SQL, tanpa `android/`, `capacitor.config.ts`, `package.json`, atau
+    dependency baru. Tes: `node scripts/beacon.test.mjs` (token, downsampling, ukuran payload,
+    URL, start offline, catch-up, finish).
+
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting
 
@@ -323,6 +345,7 @@ hanya menyentuh `src/` cukup dirilis via OTA (lihat
 | Power/profil | `src/lib/powerAndEffort.ts`, `src/lib/riderProfile.ts`, `src/components/AthleteProfileSheet.tsx` |
 | Langganan | `src/lib/subscription.ts`, `src/lib/planState.ts`, `src/lib/subscriptionAndDeviceGuard.ts`, `src/context/AuthContext.tsx` |
 | Notifikasi | `src/lib/announcements.ts`, `src/context/AnnouncementsContext.tsx`, `src/components/NotificationBell.tsx` |
+| Beacon (berbagi lokasi) | `src/lib/beaconService.ts`, `src/hooks/useBeacon.ts`, `src/components/BeaconPanel.tsx` |
 | Rekap tahunan & video | `src/lib/yearSummary.ts`, `src/components/YearInSportSheet.tsx`, `src/lib/yearVideoPlan.ts`, `src/lib/yearVideoExporter.ts`, `src/components/YearInSportVideoSheet.tsx` |
 | OTA | `src/lib/otaUpdater.ts`, `src/components/OtaUpdateManager.tsx` |
 | Native | `android/app/src/main/java/com/allmova/app/*.java` |
