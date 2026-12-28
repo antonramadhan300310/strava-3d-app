@@ -66,10 +66,22 @@ async function check(name, fn) {
 }
 
 /** Supabase query-builder stand-in with per-call outcome control. */
-function makeClient({ insertError = null, updateError = null, upsertError = null } = {}) {
+function makeClient({
+  insertError = null,
+  updateError = null,
+  upsertError = null,
+  authUser = 'user-t',
+  authError = null,
+} = {}) {
   const calls = [];
   const client = {
     calls,
+    auth: {
+      async getUser() {
+        calls.push({ op: 'getUser' });
+        return { data: { user: authUser ? { id: authUser } : null }, error: authError };
+      },
+    },
     from(table) {
       return {
         insert(row) {
@@ -97,7 +109,9 @@ function makeClient({ insertError = null, updateError = null, upsertError = null
 try {
   const {
     BEACON_DEFAULT_BASE_URL,
+    BEACON_LOGIN_REQUIRED_MESSAGE,
     BEACON_MAX_POINTS,
+    BEACON_UNCONFIGURED_MESSAGE,
     BEACON_UPDATE_INTERVAL_MS,
     beaconPayloadSizeBytes,
     buildBeaconShareUrl,
@@ -320,6 +334,8 @@ try {
     const session = await startBeaconSession({ userId: 'user-t', activityType: 'run', token });
     assert.equal(session.token, token);
     assert.equal(session.shareUrl, buildBeaconShareUrl(token));
+    assert.equal(session.created, true);
+    assert.equal(session.error, undefined);
 
     const fallback = await startBeaconSession({
       userId: 'user-t',
@@ -330,7 +346,79 @@ try {
     assert.notEqual(fallback.token, 'bad token!');
   });
 
-  await check('offline start still yields a shareable link', async () => {
+  await check('the INSERT uses the auth user id and the live_beacons columns', async () => {
+    resetBeaconSessions();
+    const client = makeClient({ authUser: 'auth-uid' });
+    setTestClient(client);
+    const session = await startBeaconSession({
+      userId: 'stale-profile-id',
+      displayName: '  Anton  ',
+      activityType: 'cycling',
+      plannedRoute: straightLine(400),
+      position: {
+        lat: -6.9,
+        lng: 107.6,
+        speedKmh: 12.4,
+        distanceM: 0,
+        durationSec: 0,
+        batteryPct: 87,
+        trackPoints: straightLine(20),
+      },
+    });
+    assert.equal(session.created, true);
+
+    const insert = client.calls.find((call) => call.op === 'insert');
+    assert.ok(insert);
+    assert.equal(insert.table, 'live_beacons');
+    // `user_id` must equal `auth.uid()`, never the caller's stale profile id.
+    assert.equal(insert.row.user_id, 'auth-uid');
+    assert.equal(insert.row.display_name, 'Anton');
+    assert.equal(insert.row.activity_type, 'cycling');
+    assert.equal(insert.row.status, 'active');
+    assert.equal(insert.row.lat, -6.9);
+    assert.equal(insert.row.lng, 107.6);
+    assert.equal(insert.row.speed_kmh, 12.4);
+    assert.equal(insert.row.distance_m, 0);
+    assert.equal(insert.row.duration_sec, 0);
+    assert.equal(insert.row.battery_pct, 87);
+    assert.equal(insert.row.track_points.length, 20);
+    assert.equal(insert.row.planned_route.length, BEACON_MAX_POINTS);
+    assert.ok(insert.row.updated_at);
+    assert.ok(insert.row.expires_at);
+    assert.deepEqual(
+      Object.keys(insert.row).sort(),
+      [
+        'activity_type',
+        'battery_pct',
+        'display_name',
+        'distance_m',
+        'duration_sec',
+        'expires_at',
+        'lat',
+        'lng',
+        'planned_route',
+        'speed_kmh',
+        'status',
+        'token',
+        'track_points',
+        'updated_at',
+        'user_id',
+      ].sort(),
+    );
+  });
+
+  await check('no signed-in account refuses the start before any INSERT', async () => {
+    resetBeaconSessions();
+    const client = makeClient({ authUser: null });
+    setTestClient(client);
+    const session = await startBeaconSession({ userId: 'user-x', activityType: 'run' });
+    assert.equal(session.created, false);
+    assert.equal(session.error, BEACON_LOGIN_REQUIRED_MESSAGE);
+    assert.match(session.shareUrl, /\?t=/);
+    assert.equal(client.calls.filter((call) => call.op === 'insert').length, 0);
+  });
+
+  await check('a failed INSERT returns the error instead of a fake link', async () => {
     resetBeaconSessions();
     const client = makeClient({ insertError: { message: 'Failed to fetch' } });
     setTestClient(client);
@@ -343,6 +431,7 @@ try {
     assert.match(session.token, /^[A-Za-z0-9]{16,20}$/);
     assert.equal(session.shareUrl, buildBeaconShareUrl(session.token));
     assert.equal(session.created, false);
+    assert.equal(session.error, 'Failed to fetch');
     const insert = client.calls.find((call) => call.op === 'insert');
     assert.ok(insert);
     assert.equal(insert.row.status, 'active');
@@ -350,12 +439,17 @@ try {
     assert.equal(insert.row.planned_route.length, BEACON_MAX_POINTS);
   });
 
-  await check('auto catch-up: the next update recreates the row with the track', async () => {
+  await check('auto catch-up: a failed UPDATE recreates the row with the track', async () => {
     resetBeaconSessions();
-    setTestClient(makeClient({ insertError: { message: 'offline' } }));
-    const session = await startBeaconSession({ userId: 'user-1', activityType: 'hike' });
+    setTestClient(makeClient({ authUser: 'user-1' }));
+    const session = await startBeaconSession({
+      userId: 'user-1',
+      displayName: 'Anton',
+      activityType: 'hike',
+    });
+    assert.equal(session.created, true);
 
-    const client = makeClient();
+    const client = makeClient({ authUser: 'user-1', updateError: { message: 'transient' } });
     setTestClient(client);
     const result = await updateBeaconSession(session.token, {
       lat: -6.9,
@@ -412,17 +506,20 @@ try {
     setTestClient(client);
     const session = await startBeaconSession({ userId: 'user-3', activityType: 'walking' });
     assert.match(session.shareUrl, /\?t=/);
+    assert.equal(session.created, false);
+    assert.equal(session.error, 'WebView offline');
     const update = await updateBeaconSession(session.token, { lat: 1, lng: 2 });
     assert.deepEqual(update, { ok: false, reason: 'offline' });
     const finish = await finishBeaconSession(session.token, { lat: 1, lng: 2 });
     assert.deepEqual(finish, { ok: false, reason: 'offline' });
   });
 
-  await check('unconfigured project degrades to a local link', async () => {
+  await check('an unconfigured project refuses the start with a clear message', async () => {
     resetBeaconSessions();
     setTestClient(null);
     const session = await startBeaconSession({ userId: 'user-4', activityType: 'cycling' });
     assert.equal(session.created, false);
+    assert.equal(session.error, BEACON_UNCONFIGURED_MESSAGE);
     assert.match(session.shareUrl, /\?t=/);
     assert.deepEqual(await updateBeaconSession(session.token, { lat: 1, lng: 2 }), {
       ok: false,

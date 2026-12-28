@@ -136,7 +136,10 @@ export default function BeaconPanel({
           </span>
         </button>
         {notice && (
-          <p className="mt-1.5 rounded-lg bg-[#151B1D]/95 px-2.5 py-1.5 text-center text-[10px] font-medium text-slate-200" role="status">
+          <p
+            className="mt-1.5 rounded-lg border border-rose-400/50 bg-rose-950/90 px-2.5 py-1.5 text-center text-[10px] font-semibold text-rose-100"
+            role="alert"
+          >
             {notice}
           </p>
         )}
