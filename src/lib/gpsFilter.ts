@@ -237,11 +237,13 @@ function movingAverage(values: number[], window: number): number[] {
  * steps (the error stays below one deadband for the whole ascent).
  */
 export function smoothedElevationGain(
-  altitudes: number[],
+  altitudes: readonly (number | null | undefined)[],
   deadband = ELEVATION_DEADBAND_METERS,
   window = ELEVATION_GAIN_WINDOW,
 ): number {
-  const heights = altitudes.filter((value) => Number.isFinite(value));
+  const heights = altitudes.filter(
+    (value): value is number => typeof value === 'number' && Number.isFinite(value),
+  );
   if (heights.length < 2) return 0;
 
   const smooth = movingAverage(heights, window);

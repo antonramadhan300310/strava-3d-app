@@ -281,6 +281,36 @@ try {
     assert.equal(smoothedElevationGain(flat), 0);
   });
 
+  await check('a single valid altitude yields 0 m of gain', () => {
+    assert.equal(smoothedElevationGain([700]), 0);
+    assert.equal(smoothedElevationGain([700, null, null]), 0);
+    assert.equal(smoothedElevationGain([null, null, null]), 0);
+  });
+
+  await check('null altitudes are skipped, not read as sea level', () => {
+    // A mixed GPS series behaves exactly like the same series with the missing
+    // fixes removed: no sea-level cliff is invented and no real climb is lost.
+    const complete = smoothedElevationGain([700, 730, 760]);
+    const mixed = smoothedElevationGain([700, null, 730, null, null, 760]);
+    assert.equal(mixed, complete);
+    assert.ok(mixed > 0, `mixed gain ${mixed} should keep the climb`);
+  });
+
+  await check('a recorded track with missing altitudes keeps the GPS fallback gain', () => {
+    const filter = createGpsFilter('hike');
+    for (let i = 0; i <= 20; i += 1) {
+      filter.push(
+        fixAt({
+          north: i * 5,
+          altitude: i % 3 === 0 ? 500 + i * 2 : null,
+          time: T0 + i * 1000,
+        }),
+      );
+    }
+    const gain = filter.elevationGainMeters;
+    assert.ok(gain >= 20 && gain <= 42, `filter gain ${gain} should stay near the 40 m climb`);
+  });
+
   await check('a real climb is still counted through the deadband', () => {
     const climb = Array.from({ length: 51 }, (_, index) => 100 + index);
     const gain = smoothedElevationGain(climb);

@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { ActivityType } from './valhalla';
+import type { ActivityType, ElevationSource } from './valhalla';
 import { timestampOf, trackTimesOf, type LngLatEle } from './polyline';
 import { toActivityRecord, type ActivityRecord, type ActivityRow } from './activity';
 import {
@@ -189,6 +189,8 @@ export type RecordedActivity = {
   elevationGain: number;
   durationSeconds: number;
   coordinates: LngLatEle[];
+  /** Where the elevation profile came from; stored as `elevation_source`. */
+  elevationSource?: ElevationSource | null;
   /** Optional weather snapshot embedded into the GeoJSON properties. */
   weather?: ActivityWeather | null;
   /** Optional perceived exertion (1–10) embedded into the GeoJSON properties. */
@@ -216,6 +218,7 @@ export async function saveRecordedActivity(activity: RecordedActivity): Promise<
   const properties: Record<string, unknown> = {};
   if (activity.weather) properties.weather = activity.weather;
   if (typeof activity.rpe === 'number') properties.rpe = activity.rpe;
+  if (activity.elevationSource) properties.elevation_source = activity.elevationSource;
   // The GeoJSON copy keeps the pins readable on a database without the column.
   if (waypoints.length > 0) properties.waypoints = waypoints;
   const gearId = typeof activity.gearId === 'string' ? activity.gearId.trim() : '';
@@ -313,12 +316,17 @@ export async function updateActivityTrack(
     elevationGain: number;
     durationSeconds: number;
     coordinates: LngLatEle[];
+    /** Marks the new profile as DEM-derived; written into the GeoJSON properties. */
+    elevationSource?: ElevationSource | null;
   },
   userId: string,
   properties?: Record<string, unknown> | null,
 ): Promise<void> {
   if (!userId) throw new Error('Sesi login tidak ditemukan. Silakan masuk kembali.');
   const supabase = getClient();
+  const nextProperties = track.elevationSource
+    ? { ...(properties ?? {}), elevation_source: track.elevationSource }
+    : properties;
   await writeGeometryWithFallback(
     async (geometry) =>
       supabase
@@ -332,7 +340,7 @@ export async function updateActivityTrack(
         .eq('id', id)
         .eq('user_id', userId),
     track.coordinates,
-    properties ?? undefined,
+    nextProperties ?? undefined,
   );
 }
 

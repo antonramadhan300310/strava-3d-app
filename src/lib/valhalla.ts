@@ -113,8 +113,96 @@ type ValhallaRouteResponse = {
 };
 
 type ValhallaHeightResponse = {
-  range_height?: [number, number][];
+  range_height?: unknown;
 };
+
+/** Where the elevation profile of a track came from. */
+export type ElevationSource = 'dem' | 'gps' | 'unavailable';
+
+/**
+ * GeoJSON position whose altitude is unknown. Missing altitudes stay `null`
+ * all the way through the pipeline: coercing them to `0` would read as a
+ * sea-level cliff and silently turn a real climb into an impossible one.
+ */
+export type TrackCoordinate = [number, number, number | null, ...number[]];
+export type TrackPoint = LngLat | LngLatEle | TrackCoordinate;
+
+function finiteAltitude(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/** How many points carry a real altitude. */
+export function validAltitudeCount(coordinates: readonly TrackPoint[]): number {
+  let count = 0;
+  for (const coordinate of coordinates) {
+    if (finiteAltitude(coordinate[2]) !== null) count += 1;
+  }
+  return count;
+}
+
+/** `gps` when at least two altitudes survive, otherwise `unavailable`. */
+export function elevationSourceOf(coordinates: readonly TrackPoint[]): ElevationSource {
+  return validAltitudeCount(coordinates) >= 2 ? 'gps' : 'unavailable';
+}
+
+/**
+ * Fills missing altitudes for storage and display by carrying the nearest
+ * known value (linear between two known fixes, constant outside them).
+ *
+ * A `LineStringZ` column needs a finite Z, and a carried value invents no
+ * climb, while a `0` fill would read as sea level. When no altitude is known
+ * at all the column stays `0` and `elevation_source: 'unavailable'` tells the
+ * UI that the gain still has to be corrected.
+ */
+export function fillMissingAltitudes(coordinates: readonly TrackCoordinate[]): LngLatEle[] {
+  const heights = coordinates.map((coordinate) => finiteAltitude(coordinate[2]));
+  if (!heights.some((height) => height !== null)) {
+    return coordinates.map((coordinate) => [
+      coordinate[0],
+      coordinate[1],
+      0,
+      ...(coordinate.slice(3) as number[]),
+    ]);
+  }
+
+  let previous: number | null = null;
+  for (let index = 0; index < heights.length; index += 1) {
+    if (heights[index] === null) heights[index] = previous;
+    else previous = heights[index];
+  }
+  let next: number | null = null;
+  for (let index = heights.length - 1; index >= 0; index -= 1) {
+    if (heights[index] === null) heights[index] = next;
+    else next = heights[index];
+  }
+
+  return coordinates.map((coordinate, index) => [
+    coordinate[0],
+    coordinate[1],
+    heights[index] as number,
+    ...(coordinate.slice(3) as number[]),
+  ]);
+}
+
+/**
+ * Validates the `/height` answer: one finite `[distance, height]` pair per
+ * sampled point. A truncated answer (Valhalla caps long requests) leaves the
+ * missing samples unknown instead of holding the last height across the rest
+ * of the track, which would fabricate a perfectly flat finish.
+ */
+function readDemHeights(raw: unknown, expected: number): Map<number, number> {
+  const heights = new Map<number, number>();
+  if (!Array.isArray(raw)) return heights;
+  const limit = Math.min(raw.length, expected);
+  for (let sample = 0; sample < limit; sample += 1) {
+    const pair = raw[sample];
+    if (!Array.isArray(pair) || pair.length < 2) continue;
+    const height = finiteAltitude(pair[1]);
+    if (height === null) continue;
+    heights.set(sample, height);
+  }
+  return heights;
+}
 
 /**
  * Fetches elevations for the route and writes them onto each coordinate.
@@ -123,19 +211,25 @@ type ValhallaHeightResponse = {
  * the sampled points only, so intermediate coordinates are filled by linear
  * interpolation between the nearest surrounding samples.
  *
- * `fallbackAltitudes` (one per point) is used when the request fails, so a
- * recorded track keeps its GPS altitudes while offline instead of flattening
- * to sea level.
+ * `fallbackAltitudes` (one per point) is used for points the DEM cannot
+ * answer, so a recorded track keeps its GPS altitudes while offline. Unknown
+ * altitudes stay `null` rather than flattening to sea level.
  */
 async function attachElevations(
   points: LngLat[],
-  fallbackAltitudes?: (number | null)[],
+  fallbackAltitudes?: (number | null | undefined)[],
 ): Promise<ElevationResult> {
-  if (points.length === 0) return { coordinates: [], usedFallback: false };
+  if (points.length === 0) {
+    return { coordinates: [], elevationSource: 'unavailable' };
+  }
 
-  const fallbackAt = (index: number): number => {
-    const value = fallbackAltitudes?.[index];
-    return value !== null && value !== undefined && Number.isFinite(value) ? value : 0;
+  const fallbackAt = (index: number): number | null => finiteAltitude(fallbackAltitudes?.[index]);
+
+  const fallbackResult = (): ElevationResult => {
+    const coordinates = points.map(
+      (point, index) => [point[0], point[1], fallbackAt(index)] as TrackCoordinate,
+    );
+    return { coordinates, elevationSource: elevationSourceOf(coordinates) };
   };
 
   const step = Math.max(1, Math.ceil(points.length / MAX_HEIGHT_SAMPLES));
@@ -151,60 +245,63 @@ async function attachElevations(
       shape: sampleIndices.map((i) => ({ lat: points[i][1], lon: points[i][0] })),
     };
     const data = await postJson<ValhallaHeightResponse>('/height', payload);
-    const heights = data.range_height;
-    if (!heights || heights.length === 0) {
-      return {
-        coordinates: points.map(
-          (point, index) => [point[0], point[1], fallbackAt(index)] as LngLatEle,
-        ),
-        usedFallback: true,
-      };
-    }
+    const demHeights = readDemHeights(data.range_height, sampleIndices.length);
+    if (demHeights.size === 0) return fallbackResult();
 
-    const elevationAt = (pointIndex: number): number => {
-      const exact = sampleIndices.indexOf(pointIndex);
-      if (exact !== -1) return heights[Math.min(exact, heights.length - 1)][1];
+    const available = sampleIndices
+      .map((pointIndex, sample) => ({ pointIndex, height: demHeights.get(sample) }))
+      .filter((entry): entry is { pointIndex: number; height: number } => entry.height !== undefined);
 
-      let upper = sampleIndices.findIndex((sample) => sample > pointIndex);
-      if (upper === -1) upper = sampleIndices.length - 1;
-      const lower = Math.max(0, upper - 1);
-      const span = sampleIndices[upper] - sampleIndices[lower] || 1;
-      const ratio = (pointIndex - sampleIndices[lower]) / span;
-      const from = heights[Math.min(lower, heights.length - 1)][1];
-      const to = heights[Math.min(upper, heights.length - 1)][1];
-      return from + (to - from) * ratio;
+    // Interpolation needs a known sample on both sides. A point past the last
+    // known sample stays unknown instead of inheriting that height.
+    const elevationAt = (pointIndex: number): number | null => {
+      const upperIndex = available.findIndex((entry) => entry.pointIndex >= pointIndex);
+      if (upperIndex === -1) return null;
+      const upper = available[upperIndex];
+      if (upper.pointIndex === pointIndex) return upper.height;
+      if (upperIndex === 0) return null;
+      const lower = available[upperIndex - 1];
+      const span = upper.pointIndex - lower.pointIndex || 1;
+      const ratio = (pointIndex - lower.pointIndex) / span;
+      return lower.height + (upper.height - lower.height) * ratio;
     };
 
+    const demValues = points.map((_, index) => elevationAt(index));
+    const coordinates = points.map(
+      (point, index) => [point[0], point[1], demValues[index] ?? fallbackAt(index)] as TrackCoordinate,
+    );
+    const covered = demValues.every((value) => value !== null);
     return {
-      coordinates: points.map(
-        (point, index) => [point[0], point[1], elevationAt(index)] as LngLatEle,
-      ),
-      usedFallback: false,
+      coordinates,
+      elevationSource: covered ? 'dem' : elevationSourceOf(coordinates),
     };
   } catch {
-    return {
-      coordinates: points.map(
-        (point, index) => [point[0], point[1], fallbackAt(index)] as LngLatEle,
-      ),
-      usedFallback: true,
-    };
+    return fallbackResult();
   }
 }
 
-/** Sum of positive elevation deltas, ignoring GPS/DEM noise below 0.5 m. */
-export function calculateElevationGain(coordinates: LngLatEle[]): number {
+/**
+ * Sum of positive elevation deltas, ignoring GPS/DEM noise below 0.5 m.
+ *
+ * Unknown (`null`) altitudes are skipped instead of read as sea level, so a
+ * missing GPS altitude can neither invent a climb nor erase one; a single
+ * known altitude yields 0.
+ */
+export function calculateElevationGain(coordinates: readonly TrackPoint[]): number {
   let gain = 0;
-  for (let i = 1; i < coordinates.length; i += 1) {
-    const delta = coordinates[i][2] - coordinates[i - 1][2];
-    if (delta > 0.5) gain += delta;
+  let previous: number | null = null;
+  for (const coordinate of coordinates) {
+    const altitude = finiteAltitude(coordinate[2]);
+    if (altitude === null) continue;
+    if (previous !== null && altitude - previous > 0.5) gain += altitude - previous;
+    previous = altitude;
   }
   return Math.round(gain);
 }
 
 export type ElevationResult = {
-  coordinates: LngLatEle[];
-  /** True when Valhalla was unreachable and GPS altitudes were kept instead. */
-  usedFallback: boolean;
+  coordinates: TrackCoordinate[];
+  elevationSource: ElevationSource;
 };
 
 /** Cap on points sent to the map-matching endpoint; longer tracks are resampled. */
@@ -246,14 +343,14 @@ const METERS_PER_DEG_LAT = 111320;
  * great-circle maths on every pair.
  */
 export function measureTrackDeviation(
-  original: (LngLat | LngLatEle)[],
-  snapped: (LngLat | LngLatEle)[],
+  original: readonly TrackPoint[],
+  snapped: readonly TrackPoint[],
 ): TrackDeviation {
   if (original.length === 0 || snapped.length === 0) return { meanMeters: 0, maxMeters: 0 };
 
   const [refLng, refLat] = original[0];
   const metersPerDegLng = METERS_PER_DEG_LAT * Math.cos((refLat * Math.PI) / 180);
-  const project = (point: LngLat | LngLatEle): [number, number] => [
+  const project = (point: TrackPoint): [number, number] => [
     (point[0] - refLng) * metersPerDegLng,
     (point[1] - refLat) * METERS_PER_DEG_LAT,
   ];
@@ -306,27 +403,32 @@ export type SnapRouteResult = {
   snapped: boolean;
   /** True when ground elevations were unavailable and GPS altitudes were kept. */
   usedGpsAltitude: boolean;
+  elevationSource: ElevationSource;
 };
 
-function lineFeature(coordinates: (LngLat | LngLatEle)[]): GeoJSON.Feature<GeoJSON.LineString> {
+function lineFeature(coordinates: TrackPoint[]): GeoJSON.Feature<GeoJSON.LineString> {
   return {
     type: 'Feature',
     properties: {},
-    geometry: { type: 'LineString', coordinates },
+    geometry: {
+      type: 'LineString',
+      coordinates: coordinates.map((coordinate) => [coordinate[0], coordinate[1]]),
+    },
   };
 }
 
-function lengthMeters(coordinates: (LngLat | LngLatEle)[]): number {
+function lengthMeters(coordinates: TrackPoint[]): number {
   return Math.round(turfLength(lineFeature(coordinates), { units: 'meters' }));
 }
 
-/** Normalises incoming coordinates to `[lng, lat, ele, time?]` with a finite altitude. */
-function toTraceCoordinates(coordinates: (LngLat | LngLatEle)[]): LngLatEle[] {
+/** Normalises incoming coordinates to `[lng, lat, ele|null, time?]`. */
+function toTraceCoordinates(coordinates: readonly TrackPoint[]): TrackCoordinate[] {
   return coordinates.map((coordinate) => {
-    const point = coordinate as LngLatEle;
-    const ele = Number.isFinite(point[2]) ? point[2] : 0;
+    const ele = finiteAltitude(coordinate[2]);
     const time = timestampOf(coordinate);
-    return time === null ? [point[0], point[1], ele] : [point[0], point[1], ele, time];
+    return time === null
+      ? [coordinate[0], coordinate[1], ele]
+      : [coordinate[0], coordinate[1], ele, time];
   });
 }
 
@@ -335,11 +437,15 @@ function toTraceCoordinates(coordinates: (LngLat | LngLatEle)[]): LngLatEle[] {
  *
  * Matched points have no GPS altitude of their own, so each one borrows the
  * altitude of the sampled fix at the same relative position along the track.
+ * A missing neighbour stays `null`; it is never filled with sea level.
  */
-function altitudeLookup(altitudes: number[], pointCount: number): (index: number) => number {
+function altitudeLookup(
+  altitudes: readonly (number | null)[],
+  pointCount: number,
+): (index: number) => number | null {
   const last = altitudes.length - 1;
   return (index) => {
-    if (last < 0) return 0;
+    if (last < 0) return null;
     if (last === 0) return altitudes[0];
 
     const position = (index / Math.max(pointCount - 1, 1)) * last;
@@ -349,13 +455,13 @@ function altitudeLookup(altitudes: number[], pointCount: number): (index: number
     const from = altitudes[lower];
     const to = altitudes[upper];
 
-    if (!Number.isFinite(from)) return Number.isFinite(to) ? to : 0;
-    if (!Number.isFinite(to)) return from;
+    if (from === null) return to;
+    if (to === null) return from;
     return from + (to - from) * ratio;
   };
 }
 
-function cumulativeDistances(coordinates: LngLatEle[]): number[] {
+function cumulativeDistances(coordinates: readonly TrackPoint[]): number[] {
   const cumulative: number[] = [0];
   for (let i = 1; i < coordinates.length; i += 1) {
     cumulative.push(
@@ -382,7 +488,10 @@ function cumulativeDistances(coordinates: LngLatEle[]): number[] {
  * the whole track to one constant speed. The result is forced non-decreasing so
  * a backward clock step cannot produce a negative segment.
  */
-export function attachTimestamps(snapped: LngLatEle[], source: LngLatEle[]): LngLatEle[] {
+export function attachTimestamps(
+  snapped: TrackCoordinate[],
+  source: readonly TrackPoint[],
+): TrackCoordinate[] {
   const sourceTimes = source.map((coordinate) => timestampOf(coordinate));
   if (sourceTimes.length < 2 || sourceTimes.some((time) => time === null)) return snapped;
 
@@ -427,17 +536,18 @@ export function attachTimestamps(snapped: LngLatEle[], source: LngLatEle[]): Lng
  * recording to a routing outage would be far worse than a jagged line.
  */
 export async function snapRouteToRoad(
-  coordinates: (LngLat | LngLatEle)[],
+  coordinates: readonly TrackPoint[],
   activityType: ActivityType,
 ): Promise<SnapRouteResult> {
   const original = toTraceCoordinates(coordinates);
 
   const fallback: SnapRouteResult = {
-    coordinates: original,
+    coordinates: fillMissingAltitudes(original),
     distanceMeters: lengthMeters(original),
     elevationGainMeters: calculateElevationGain(original),
     snapped: false,
     usedGpsAltitude: true,
+    elevationSource: elevationSourceOf(original),
   };
 
   if (original.length < 2) return fallback;
@@ -494,18 +604,19 @@ export async function snapRouteToRoad(
       sampleIndices.map((index) => original[index][2]),
       points.length,
     );
-    const { coordinates: snapped, usedFallback } = await attachElevations(
+    const { coordinates: snapped, elevationSource } = await attachElevations(
       points,
       points.map((_, index) => fallbackAltitude(index)),
     );
     const withTimestamps = attachTimestamps(snapped, original);
 
     return {
-      coordinates: withTimestamps,
+      coordinates: fillMissingAltitudes(withTimestamps),
       distanceMeters: lengthMeters(withTimestamps),
       elevationGainMeters: calculateElevationGain(withTimestamps),
       snapped: true,
-      usedGpsAltitude: usedFallback,
+      usedGpsAltitude: elevationSource !== 'dem',
+      elevationSource,
     };
   } catch {
     return fallback;
@@ -518,6 +629,8 @@ export type EnrichTrackResult = {
   elevationGainMeters: number;
   /** True when ground elevations were unavailable and GPS altitudes were kept. */
   usedGpsAltitude: boolean;
+  /** Where the saved profile came from; `gps`/`unavailable` can be corrected. */
+  elevationSource: ElevationSource;
 };
 
 /**
@@ -526,32 +639,35 @@ export type EnrichTrackResult = {
  * The recorded geometry is kept exactly as recorded (a flyover stays on the
  * flyover, an off-road trail stays off-road); only the altitude column is
  * replaced by the DEM profile and the per-fix times are carried through. When
- * the height request fails the GPS altitudes are kept.
+ * the height request fails the GPS altitudes are kept, and a point with neither
+ * is carried from its neighbour instead of becoming sea level.
  */
 export async function enrichRecordedTrack(
-  coordinates: (LngLat | LngLatEle)[],
+  coordinates: readonly TrackPoint[],
 ): Promise<EnrichTrackResult> {
   const original = toTraceCoordinates(coordinates);
   if (original.length < 2) {
     return {
-      coordinates: original,
+      coordinates: fillMissingAltitudes(original),
       distanceMeters: lengthMeters(original),
       elevationGainMeters: calculateElevationGain(original),
       usedGpsAltitude: true,
+      elevationSource: elevationSourceOf(original),
     };
   }
 
-  const { coordinates: withElevation, usedFallback } = await attachElevations(
+  const { coordinates: withElevation, elevationSource } = await attachElevations(
     original.map((point) => [point[0], point[1]] as LngLat),
     original.map((point) => point[2]),
   );
   const withTimestamps = attachTimestamps(withElevation, original);
 
   return {
-    coordinates: withTimestamps,
+    coordinates: fillMissingAltitudes(withTimestamps),
     distanceMeters: lengthMeters(withTimestamps),
     elevationGainMeters: calculateElevationGain(withTimestamps),
-    usedGpsAltitude: usedFallback,
+    usedGpsAltitude: elevationSource !== 'dem',
+    elevationSource,
   };
 }
 
@@ -586,13 +702,13 @@ export async function fetchRoute(
 
   if (points.length < 2) throw new ValhallaError('Rute terlalu pendek untuk ditampilkan.');
 
-  const { coordinates } = await attachElevations(points);
+  const { coordinates: elevated } = await attachElevations(points);
   const summary = data.trip?.summary ?? {};
 
   return {
-    coordinates,
+    coordinates: fillMissingAltitudes(elevated),
     distanceMeters: Math.round((summary.length ?? 0) * 1000),
-    elevationGainMeters: calculateElevationGain(coordinates),
+    elevationGainMeters: calculateElevationGain(elevated),
     durationSeconds: Math.round(summary.time ?? 0),
   };
 }

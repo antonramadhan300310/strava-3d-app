@@ -5,7 +5,7 @@ export type LngLat = [number, number];
  */
 export type LngLatEle = [number, number, number, ...number[]];
 
-export function timestampOf(coordinate: readonly number[]): number | null {
+export function timestampOf(coordinate: readonly (number | null | undefined)[]): number | null {
   const value = coordinate[3];
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }

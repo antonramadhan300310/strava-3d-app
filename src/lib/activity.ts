@@ -1,5 +1,10 @@
 import type { LngLatEle } from './polyline';
-import { normalizeActivityType, type ActivityType } from './valhalla';
+import {
+  calculateElevationGain,
+  normalizeActivityType,
+  type ActivityType,
+  type ElevationSource,
+} from './valhalla';
 import { isActivityWeather, type ActivityWeather } from './weatherService';
 import { parseHikeWaypoints, type HikeWaypoint } from './hikeWaypoints';
 
@@ -32,6 +37,8 @@ export type ActivityRecord = {
   isPlannedRoute: boolean;
   distanceMeters: number;
   elevationGain: number;
+  /** Where the profile came from; `null` on rows saved before the marker. */
+  elevationSource: ElevationSource | null;
   durationSeconds: number;
   coordinates: LngLatEle[];
   createdAt: string;
@@ -157,6 +164,29 @@ function toFiniteNumber(value: number | null, fallback = 0): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
+function readElevationSource(value: unknown): ElevationSource | null {
+  return value === 'dem' || value === 'gps' || value === 'unavailable' ? value : null;
+}
+
+/**
+ * Repairs a `0 m` gain from the geometry itself.
+ *
+ * A recording saved while the DEM was unreachable used to store `0` even
+ * though the polyline still carried its Z profile. When the row says `0` and
+ * the geometry has a real climb, the geometry wins; an explicit
+ * `elevation_source: 'unavailable'` is trusted instead, because its Z column
+ * was filled rather than measured.
+ */
+function resolveElevationGain(
+  stored: number | null,
+  coordinates: LngLatEle[],
+  elevationSource: ElevationSource | null,
+): number {
+  const gain = toFiniteNumber(stored);
+  if (gain !== 0 || elevationSource === 'unavailable') return gain;
+  return Math.max(gain, calculateElevationGain(coordinates));
+}
+
 function readGeoJsonProperties(value: unknown): Record<string, unknown> | null {
   let candidate = value;
   if (typeof candidate === 'string') {
@@ -214,6 +244,7 @@ export function toActivityRecord(row: ActivityRow): ActivityRecord | null {
   const properties = readGeoJsonProperties(row.geojson);
   const coordinates = applyTrackTimes(parsedCoordinates, properties);
   const weather = properties && isActivityWeather(properties.weather) ? properties.weather : null;
+  const elevationSource = readElevationSource(properties?.elevation_source);
   // The dedicated column wins; the GeoJSON copy keeps waypoints readable on a
   // database that predates the migration.
   const waypoints = parseHikeWaypoints(row.waypoints ?? properties?.waypoints);
@@ -225,7 +256,8 @@ export function toActivityRecord(row: ActivityRow): ActivityRecord | null {
     activityType: toActivityType(row.activity_type),
     isPlannedRoute: row.is_planned_route === true,
     distanceMeters: toFiniteNumber(row.distance_meters),
-    elevationGain: toFiniteNumber(row.elevation_gain),
+    elevationGain: resolveElevationGain(row.elevation_gain, coordinates, elevationSource),
+    elevationSource,
     durationSeconds: toFiniteNumber(row.duration_seconds),
     coordinates,
     createdAt: row.created_at ?? '',

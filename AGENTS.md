@@ -197,7 +197,13 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   when its length ratio leaves 0.25–4 **or** when the snapped shape drifts from the recorded
   trace (`measureTrackDeviation`: mean > 20 m or max > 50 m, local equirectangular
   point-to-segment distance). `enrichRecordedTrack` adds elevations/timestamps without moving
-  any point and is what Finish uses. `fetchRoute` is the planner.
+  any point and is what Finish uses. Missing GPS altitudes stay `null` through the pipeline
+  (`TrackCoordinate`), `/height` samples are validated (`readDemHeights` drops non-finite pairs
+  and a truncated answer never repeats the last height), and every result carries
+  `elevationSource` (`dem | gps | unavailable`) which is saved as `properties.elevation_source`.
+  `fillMissingAltitudes` carries the nearest known value for storage only; `calculateElevationGain`
+  skips `null` so one valid altitude yields 0 m instead of a sea-level cliff.
+  `fetchRoute` is the planner.
 - `src/lib/announcements.ts` + `src/context/AnnouncementsContext.tsx` +
   `src/components/NotificationBell.tsx` — admin broadcasts from `public.announcements`
   (`is_active`, `created_at desc`, limit 20). The mapper accepts the panel's aliases

@@ -75,7 +75,7 @@ export default function TrainingLogView({ activities, goals, onOpen, onNotice }:
               value={`${formatYearDistanceKm(yearPreview.summary.totalDistanceKm)} km`}
             />
             <RecapStat
-              label="Elevasi"
+              label="Elevasi (D+)"
               value={`${formatYearElevationM(yearPreview.summary.totalElevationGainM)} m`}
             />
             <RecapStat label="Hari Aktif" value={String(yearPreview.summary.activeDays)} />
@@ -95,7 +95,7 @@ export default function TrainingLogView({ activities, goals, onOpen, onNotice }:
         <div className="mt-2 grid grid-cols-3 gap-1.5">
           <RecapStat label="Jarak" value={formatGoalValue(currentWeek.distanceKm, 'distance_km')} />
           <RecapStat label="Durasi" value={formatDuration(currentWeek.durationSeconds)} />
-          <RecapStat label="Elevasi" value={`${currentWeek.elevationGain} m`} />
+          <RecapStat label="Elevasi (D+)" value={`${currentWeek.elevationGain} m`} />
         </div>
 
         {streak === 0 && (

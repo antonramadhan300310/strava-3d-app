@@ -341,6 +341,62 @@ try {
     assert.ok(broken);
     assert.equal(broken.coordinates[0][3], undefined);
   });
+
+  await check('a stored 0 m gain is repaired from a climbing geometry', () => {
+    const climb = Array.from({ length: 5 }, (_, index) => [
+      BASE_LNG,
+      BASE_LAT + (index * 10) / METERS_PER_DEG_LAT,
+      700 + index * 15,
+    ]);
+    const row = {
+      id: 9,
+      user_id: 'user-1',
+      title: 'Rekaman lama',
+      activity_type: 'cycling',
+      is_planned_route: false,
+      distance_meters: 40,
+      elevation_gain: 0,
+      duration_seconds: 60,
+      geojson: {
+        type: 'Feature',
+        properties: {},
+        geometry: { type: 'LineString', coordinates: climb },
+      },
+      created_at: '2026-12-21T05:00:00Z',
+    };
+
+    const repaired = toActivityRecord(row);
+    assert.ok(repaired);
+    assert.equal(repaired.elevationGain, 60);
+    assert.equal(repaired.elevationSource, null);
+
+    const flat = toActivityRecord({
+      ...row,
+      geojson: {
+        ...row.geojson,
+        geometry: {
+          type: 'LineString',
+          coordinates: climb.map(([lng, lat]) => [lng, lat, 700]),
+        },
+      },
+    });
+    assert.ok(flat);
+    assert.equal(flat.elevationGain, 0);
+
+    // A row that says the DEM was unavailable had its Z column filled, so the
+    // geometry cannot be trusted to invent a climb.
+    const unavailable = toActivityRecord({
+      ...row,
+      geojson: { ...row.geojson, properties: { elevation_source: 'unavailable' } },
+    });
+    assert.ok(unavailable);
+    assert.equal(unavailable.elevationGain, 0);
+    assert.equal(unavailable.elevationSource, 'unavailable');
+
+    const kept = toActivityRecord({ ...row, elevation_gain: 120 });
+    assert.ok(kept);
+    assert.equal(kept.elevationGain, 120);
+  });
 } finally {
   await rm(tempDir, { recursive: true, force: true });
 }

@@ -79,7 +79,7 @@ import {
   formatSpeed,
   paceSecondsPerKm,
 } from '@/lib/metrics';
-import { snapRouteToRoad, type ActivityType } from '@/lib/valhalla';
+import { enrichRecordedTrack, snapRouteToRoad, type ActivityType } from '@/lib/valhalla';
 import {
   getSupabaseClientOrNull,
   updateActivityProperties,
@@ -148,6 +148,7 @@ export default function ActivityDetail({
   const [paywallReason, setPaywallReason] = useState<string | undefined>(undefined);
   const [mapStyle, setMapStyle] = useState<FlyoverMapStyle>('outdoor');
   const [snapping, setSnapping] = useState(false);
+  const [correctingElevation, setCorrectingElevation] = useState(false);
   const [introPending, setIntroPending] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
@@ -450,6 +451,7 @@ export default function ActivityDetail({
           elevationGain: result.elevationGainMeters,
           durationSeconds: activity.durationSeconds,
           coordinates: result.coordinates,
+          elevationSource: result.elevationSource,
         },
         user.id,
         activity.geojson?.properties ?? undefined,
@@ -460,6 +462,7 @@ export default function ActivityDetail({
         coordinates: result.coordinates,
         distanceMeters: result.distanceMeters,
         elevationGain: result.elevationGainMeters,
+        elevationSource: result.elevationSource,
       });
       onNotice('Rute dirapikan menempel ke jalan.');
     } catch (cause) {
@@ -468,6 +471,55 @@ export default function ActivityDetail({
       setSnapping(false);
     }
   }, [activity, onNotice, onTrackUpdated, snapping, user]);
+
+  /**
+   * Fetches the DEM profile for a saved track and stores the corrected gain.
+   *
+   * A recording finished offline (or before the height request succeeded) kept
+   * a `0 m` / GPS-only gain; the geometry itself never changed, so the ground
+   * profile can still be fetched now and written back to the row.
+   */
+  const correctElevation = useCallback(async () => {
+    if (correctingElevation || !user) return;
+    setCorrectingElevation(true);
+    try {
+      const result = await enrichRecordedTrack(activity.coordinates);
+      if (result.elevationSource !== 'dem') {
+        onNotice('Elevasi kontur belum tersedia. Periksa koneksi lalu coba lagi.');
+        return;
+      }
+
+      const properties = {
+        ...(activity.geojson?.properties ?? {}),
+        elevation_source: result.elevationSource,
+      };
+      await updateActivityTrack(
+        activity.id,
+        {
+          distanceMeters: activity.distanceMeters,
+          elevationGain: result.elevationGainMeters,
+          durationSeconds: activity.durationSeconds,
+          coordinates: result.coordinates,
+          elevationSource: result.elevationSource,
+        },
+        user.id,
+        activity.geojson?.properties ?? undefined,
+      );
+
+      onTrackUpdated({
+        ...activity,
+        coordinates: result.coordinates,
+        elevationGain: result.elevationGainMeters,
+        elevationSource: result.elevationSource,
+        geojson: { properties },
+      });
+      onNotice(`Elevasi dikoreksi: ${Math.round(result.elevationGainMeters)} m (D+).`);
+    } catch (cause) {
+      onNotice(cause instanceof Error ? cause.message : 'Gagal mengoreksi elevasi.');
+    } finally {
+      setCorrectingElevation(false);
+    }
+  }, [activity, correctingElevation, onNotice, onTrackUpdated, user]);
 
   const analytics = useMemo(() => {
     const gap = computeGAP(activity);
@@ -766,7 +818,7 @@ export default function ActivityDetail({
 
                 <dl className="mt-2 grid grid-cols-3 gap-1.5">
                   <SummaryMetric icon={<TrendingUp size={12} />} label="Jarak" value={summary.distance} />
-                  <SummaryMetric icon={<Mountain size={12} />} label="Elevasi" value={summary.elevation} />
+                  <SummaryMetric icon={<Mountain size={12} />} label="Elevasi (D+)" value={summary.elevation} />
                   <SummaryMetric icon={<Timer size={12} />} label="Durasi" value={summary.duration} />
                   {isFoot ? (
                     <>
@@ -797,6 +849,34 @@ export default function ActivityDetail({
                     value={formatActivityType(activity.activityType)}
                   />
                 </dl>
+
+                {!activity.isPlannedRoute && (
+                  <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#1E2E16]/60 px-2.5 py-2">
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-semibold text-slate-200">Elevasi (D+)</p>
+                      <p className="truncate text-[9px] text-slate-400">
+                        {activity.elevationSource === 'dem'
+                          ? 'Profil kontur (DEM)'
+                          : activity.elevationSource === 'gps'
+                            ? 'Dari altitude GPS — bisa dikoreksi'
+                            : 'Belum ada data elevasi'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void correctElevation()}
+                      disabled={correctingElevation || !user}
+                      className="flex shrink-0 items-center gap-1 rounded-full border border-[#B9F51E]/40 bg-[#B9F51E]/15 px-2.5 py-1 text-[10px] font-bold text-[#B9F51E] transition active:scale-95 disabled:opacity-50"
+                    >
+                      {correctingElevation ? (
+                        <Loader2 size={11} className="animate-spin" />
+                      ) : (
+                        <Mountain size={11} />
+                      )}
+                      Koreksi Elevasi
+                    </button>
+                  </div>
+                )}
 
                 {waypoints.length > 0 && (
                   <div className="mt-2.5">
@@ -1246,7 +1326,7 @@ function SplitsTab({ splits, isFoot }: { splits: KmSplit[]; isFoot: boolean }) {
         <span>KM</span>
         <span className="text-right">{isFoot ? 'Pace' : 'Kec.'}</span>
         {isFoot && <span className="text-right">GAP</span>}
-        <span className="text-right">Elevasi</span>
+        <span className="text-right">Elevasi (+/-)</span>
       </div>
 
       <div className="flex flex-col gap-1">
@@ -1459,7 +1539,7 @@ function TelemetryHud({
       </div>
       <div className="grid grid-cols-3 gap-1 border-t border-white/10 pt-1.5">
         <HudMetric label="Jarak" value={`${formatDistanceKm(distanceMeters)} km`} />
-        <HudMetric label="Elevasi" value={`${Math.round(elevationMeters)} m`} />
+        <HudMetric label="Ketinggian" value={`${Math.round(elevationMeters)} mdpl`} />
         <HudMetric label="Progres" value={`${Math.round(progress * 100)}%`} />
       </div>
     </div>
