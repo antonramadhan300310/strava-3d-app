@@ -309,6 +309,31 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     dependency baru. Tes: `node scripts/beacon.test.mjs` (token, downsampling, ukuran payload,
     URL, kolom + `user_id` = auth, start tanpa akun / INSERT gagal, catch-up, finish).
 
+24. **Fase A — Navigasi Turn-by-Turn & Notifikasi Smartwatch** — `src/lib/guideRoute.ts` kini punya
+    `RouteTurn` (`alongMeters`, `direction` `left|slight-left|right|slight-right|uturn|straight|arrive`,
+    `instruction`, `streetName?`) dan `deriveTurnsFromCoordinates(coordinates)` untuk rute tanpa
+    maneuvers (GPX/kurasi): bearing diukur pada jendela 18 m di kedua sisi tiap vertex, 25–45° =
+    serong, 45–135° = belok, >135° = putar balik, dan dua kandidat berjarak < 50 m digabung ke yang
+    lebih tajam. `guideRouteTurns(route)` memakai `route.turns` bila ada, kalau tidak men-derive
+    sekali per objek rute (WeakMap). `computeGuideProgress` sekarang juga mengembalikan `nextTurn`,
+    `nextTurnIndex`, dan `distanceToNextTurnMeters`. `src/lib/valhallaTurns.ts` memetakan
+    `trip.legs[].maneuvers` (kode Valhalla → tipe ringkas; "continue straight"/"arrive" dibuang) dan
+    meratakan `begin_shape_index` + panjang shape per leg menjadi satu sumbu `alongMeters`; hasilnya
+    dibawa `fetchRoute` (`valhalla.ts`), `planRoute`/`planRouteSegment` (`routePlannerEngine.ts`) dan
+    `PlannedSegment.turns` (`routeSegments.ts`). `src/lib/turnNotifications.ts` adalah lapisan jam:
+    channel `allmova_navigation_turns` (importance HIGH/4 agar di-mirror ke Wear OS/Garmin/Amazfit/
+    Huawei/Mi Band), **satu** `TURN_NOTIFICATION_ID` (44001) supaya kartu baru menggantikan yang
+    lama, dan state machine murni `advanceTurnNotifications`: ambang adaptif (`TURN_TRIGGER_METERS`:
+    cycling 150 m/30 m, run/walk/hike 50 m/15 m), maksimal **2 notifikasi per belokan** (approach → execute, tidak pernah
+    diulang), `⚠️ Keluar Jalur` dibatasi `TURN_OFF_ROUTE_COOLDOWN_MS` 60 detik, dan
+    `✓ Kembali ke Rute` selalu diumumkan. Format kartu: `↱ 150m • Belok Kanan` +
+    `Jl. Cibeureum • Sisa 6,4 km`. `useGuideProgress` menerima opsi
+    `{ activityType, smartwatchEnabled }`, mereset tracker per sesi, menyiapkan channel/izin, dan
+    memanggil `routeVoice.announceTurnCue` (tombol mute lama tetap menang). `GuideHud` menampilkan
+    banner belokan berikutnya + toggle **Watch** (`allmova_smartwatch_turns`, default aktif); semua
+    panggilan native no-op di web. OTA-safe: JS/TS saja, tanpa `android/`, `capacitor.config.ts`,
+    atau `package.json`. Tes: `node scripts/turn-navigation.test.mjs`.
+
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting
 
@@ -324,6 +349,8 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
 | Poster flyover blank di Android | WebGL buffer dibersihkan tiap frame | `preserveDrawingBuffer: true`. |
 | OTA gagal "Checksum required" | capgo 6.53.0 menolak unduh tanpa SHA-256 | `version.json` memuat `checksum`; `downloadOtaBundle` menurunkan checksum dari zip bila manifest lama. |
 | Aplikasi force close saat startup setelah Fase 2 | `PushNotifications.register()` memanggil `FirebaseMessaging.getInstance()` tanpa `google-services.json` → `IllegalStateException` di thread plugin Capacitor, dilempar ulang sebagai `RuntimeException` (tidak bisa ditangkap JS) | Guard native `isFirebaseConfigured` (resource **dan** `FirebaseApp.getApps()`), lalu registrasi lewat wrapper native `registerForPush` yang menangkap `Throwable` dan `call.reject()`. |
+| Notifikasi navigasi tidak muncul di jam | Channel `IMPORTANCE_DEFAULT` tidak di-mirror ke wearable | Channel khusus `allmova_navigation_turns` dengan **importance 4 (HIGH)** + satu id notifikasi tetap agar kartu baru menggantikan lama. |
+| Notifikasi belokan beruntun / getar terus saat berhenti di pinggir | Tidak ada anti-spam | `advanceTurnNotifications`: maksimal **2 notifikasi per belokan** dan **cooldown 60 detik** untuk `Keluar Jalur`. |
 | Ikon launcher hanya latar gelap + pendaran, huruf "A" hilang | Bitmap `ic_launcher_foreground.png` diletakkan di `mipmap-anydpi-v26` → aapt menyimpannya dengan **`DENSITY_ANY` (0xFFFE)** dan loader memakai nilai itu sebagai `BitmapFactory.inDensity`, jadi mark digambar ~0,6 % ukuran | Foreground **hanya** di `mipmap-{mdpi…xxxhdpi}`; `anydpi-v26` khusus XML adaptive-icon. `npm run test:icons` menolak bitmap di `anydpi` dan memeriksa mark benar-benar tergambar di tengah. |
 
 **Aturan proses:** bila PR menyentuh `android/`, **wajib** jalankan
@@ -353,6 +380,7 @@ hanya menyentuh `src/` cukup dirilis via OTA (lihat
 | Power/profil | `src/lib/powerAndEffort.ts`, `src/lib/riderProfile.ts`, `src/components/AthleteProfileSheet.tsx` |
 | Langganan | `src/lib/subscription.ts`, `src/lib/planState.ts`, `src/lib/subscriptionAndDeviceGuard.ts`, `src/context/AuthContext.tsx` |
 | Notifikasi | `src/lib/announcements.ts`, `src/context/AnnouncementsContext.tsx`, `src/components/NotificationBell.tsx` |
+| Navigasi belokan & jam | `src/lib/guideRoute.ts`, `src/lib/valhallaTurns.ts`, `src/lib/turnNotifications.ts`, `src/hooks/useGuideProgress.ts`, `src/lib/routeVoice.ts` |
 | Beacon (berbagi lokasi) | `src/lib/beaconService.ts`, `src/hooks/useBeacon.ts`, `src/components/BeaconPanel.tsx` |
 | Rekap tahunan & video | `src/lib/yearSummary.ts`, `src/components/YearInSportSheet.tsx`, `src/lib/yearVideoPlan.ts`, `src/lib/yearVideoExporter.ts`, `src/components/YearInSportVideoSheet.tsx` |
 | OTA | `src/lib/otaUpdater.ts`, `src/components/OtaUpdateManager.tsx` |

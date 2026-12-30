@@ -95,6 +95,16 @@ atlet dengan estimasi daya, serta langganan PRO.
   (filter olahraga + pencarian nama/kota, pratinjau polyline SVG mini). Aksi **Ikuti Rute** dan
   **Simpan** (menyalin rute kurasi ke `activities` dengan `curated_route_id` untuk deteksi duplikat).
 - **Ikuti Rute (Follow Route)** dengan progres panduan; mesin follow dipakai ulang oleh rekaman.
+  - **Navigasi turn-by-turn & notifikasi smartwatch**: arah belokan dibaca dari `maneuvers`
+    Valhalla saat rute direncanakan; rute GPX/kurasi memakai deteksi sudut
+    (`deriveTurnsFromCoordinates`: 25–45° serong, 45–135° belok, >135° putar balik, jarak
+    minimum 50 m). Banner belokan berikutnya tampil di HUD (panah + jarak + arah/nama jalan).
+  - **Notifikasi jam**: channel `allmova_navigation_turns` (HIGH) otomatis di-mirror Android ke
+    Wear OS, Garmin, Amazfit, Huawei, Mi Band, dsb. Ambang adaptif — **sepeda 150 m & 30 m**,
+    **lari/jalan/hiking 50 m & 15 m** — maksimal **2 notifikasi per belokan**,
+    `⚠️ Keluar Jalur` dibatasi **cooldown 60 detik**, dan satu id notifikasi tetap sehingga kartu
+    baru menggantikan yang lama. Toggle **Watch** di HUD tersimpan per perangkat (default aktif)
+    dan panduan suara tetap mengikuti tombol mute.
 - **3D Flyover sinematik**: marker bergerak sepanjang rute, kamera mengikuti dengan `pitch 60`,
   `zoom 14.2`, bearing look-ahead 450 m yang dihaluskan (`lerpBearing`), dan garis rute yang
   ter-reveal bertahap. Kontrol Play/Pause, scrubber timeline, dan kecepatan putar (1×/2×/5×).

@@ -1,5 +1,7 @@
 import { length as turfLength, distance as turfDistance } from '@turf/turf';
 import { decodePolyline, timestampOf, type LngLat, type LngLatEle } from './polyline';
+import type { RouteTurn } from './guideRoute';
+import { readValhallaTurns, type ValhallaLeg } from './valhallaTurns';
 
 const VALHALLA_BASE = 'https://valhalla1.openstreetmap.de';
 
@@ -73,6 +75,8 @@ export type RouteResult = {
   distanceMeters: number;
   elevationGainMeters: number;
   durationSeconds: number;
+  /** Valhalla maneuvers in ride order; empty for routes without them. */
+  turns: RouteTurn[];
 };
 
 /** Cap on points sent to the height endpoint to stay under its payload limit. */
@@ -106,7 +110,7 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
 type ValhallaRouteResponse = {
   trip?: {
     summary?: { length?: number; time?: number };
-    legs?: { shape?: string }[];
+    legs?: ValhallaLeg[];
   };
   error?: string;
   error_code?: number;
@@ -710,5 +714,6 @@ export async function fetchRoute(
     distanceMeters: Math.round((summary.length ?? 0) * 1000),
     elevationGainMeters: calculateElevationGain(elevated),
     durationSeconds: Math.round(summary.time ?? 0),
+    turns: readValhallaTurns(legs),
   };
 }

@@ -1,5 +1,7 @@
 import { decodePolyline, type LngLat, type LngLatEle } from './polyline';
 import type { ActivityType } from './valhalla';
+import type { RouteTurn } from './guideRoute';
+import { readValhallaTurns, type ValhallaLeg } from './valhallaTurns';
 import {
   shouldFallbackToStraight,
   type PlannedSegment,
@@ -83,12 +85,14 @@ export type PlannedRouteResult = {
   routingMode: RoutingMode;
   /** True when the elevation service was unreachable and zeroes were used. */
   usedElevationFallback: boolean;
+  /** Valhalla maneuvers; empty when OSRM or the straight connector planned it. */
+  turns: RouteTurn[];
 };
 
 type ValhallaResponse = {
   trip?: {
     summary?: { length?: number; time?: number };
-    legs?: { shape?: string }[];
+    legs?: ValhallaLeg[];
   };
   error?: string;
 };
@@ -206,7 +210,12 @@ async function fetchJson<T>(url: string, init: RequestInit, timeoutMs: number): 
   }
 }
 
-async function requestValhalla(waypoints: LngLat[], sportMode: SportMode): Promise<LngLat[]> {
+type ValhallaGeometry = { geometry: LngLat[]; turns: RouteTurn[] };
+
+async function requestValhalla(
+  waypoints: LngLat[],
+  sportMode: SportMode,
+): Promise<ValhallaGeometry> {
   const profile = PROFILES[sportMode];
   const data = await fetchJson<ValhallaResponse>(
     VALHALLA_ROUTE_URL,
@@ -236,7 +245,7 @@ async function requestValhalla(waypoints: LngLat[], sportMode: SportMode): Promi
   }
 
   if (points.length < 2) throw new Error(data.error ?? 'Valhalla tidak menemukan jalur.');
-  return points;
+  return { geometry: points, turns: readValhallaTurns(data.trip?.legs) };
 }
 
 async function requestOsrm(waypoints: LngLat[], sportMode: SportMode): Promise<LngLat[]> {
@@ -547,6 +556,7 @@ function emptyResult(routingMode: RoutingMode): PlannedRouteResult {
     provider: 'straight',
     routingMode,
     usedElevationFallback: false,
+    turns: [],
   };
 }
 
@@ -569,10 +579,13 @@ export async function planRoute(
 
   let geometry: LngLat[] | null = null;
   let provider: RouteProvider = 'straight';
+  let turns: RouteTurn[] = [];
 
   if (routingMode === 'snap') {
     try {
-      geometry = await requestValhalla(points, sportMode);
+      const snapped = await requestValhalla(points, sportMode);
+      geometry = snapped.geometry;
+      turns = snapped.turns;
       provider = 'valhalla';
     } catch {
       try {
@@ -587,6 +600,7 @@ export async function planRoute(
   if (!geometry || geometry.length < 2) {
     geometry = buildStraightGeometry(points);
     provider = 'straight';
+    turns = [];
   }
 
   const { coordinates, usedFallback } = await attachElevations(geometry);
@@ -603,6 +617,7 @@ export async function planRoute(
     provider,
     routingMode,
     usedElevationFallback: usedFallback,
+    turns,
   };
 }
 
@@ -634,15 +649,19 @@ export async function planRouteSegment(
       straightDistanceMeters: 0,
       provider: 'straight',
       usedStraightFallback: false,
+      turns: [],
     };
   }
 
   let geometry: LngLat[] | null = null;
   let provider: RouteProvider = 'straight';
+  let turns: RouteTurn[] = [];
 
   if (routingMode === 'snap') {
     try {
-      geometry = await requestValhalla([start, end], sportMode);
+      const snapped = await requestValhalla([start, end], sportMode);
+      geometry = snapped.geometry;
+      turns = snapped.turns;
       provider = 'valhalla';
     } catch {
       try {
@@ -660,6 +679,7 @@ export async function planRouteSegment(
     if (shouldFallbackToStraight(snappedDistance, straightDistanceMeters)) {
       geometry = null;
       provider = 'straight';
+      turns = [];
       usedStraightFallback = true;
     }
   }
@@ -667,6 +687,7 @@ export async function planRouteSegment(
   if (!geometry || geometry.length < 2) {
     geometry = buildStraightGeometry([start, end]);
     provider = 'straight';
+    turns = [];
   }
 
   // A snap request that ends on the straight connector — timeout, unroutable
@@ -686,5 +707,6 @@ export async function planRouteSegment(
     straightDistanceMeters: Math.round(straightDistanceMeters),
     provider,
     usedStraightFallback,
+    turns,
   };
 }

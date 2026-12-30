@@ -19,6 +19,7 @@ import {
   Square,
   Volume2,
   VolumeX,
+  Watch,
   X,
 } from 'lucide-react';
 import type { ActivityRecorderState } from '@/hooks/useActivityRecorder';
@@ -32,9 +33,21 @@ import {
   resolveDefaultGear,
   type GearItem,
 } from '@/lib/gearGarage';
-import { formatGuideDistance, guideRouteToLngLatEle, type GuideRoute } from '@/lib/guideRoute';
+import {
+  formatGuideDistance,
+  guideRouteToLngLatEle,
+  turnArrow,
+  turnDirectionLabel,
+  type GuideRoute,
+} from '@/lib/guideRoute';
 import { formatDuration } from '@/lib/metrics';
 import { isRouteVoiceMuted, setRouteVoiceMuted } from '@/lib/routeVoice';
+import {
+  formatTurnNotificationDistance,
+  loadSmartwatchTurnsEnabled,
+  requestTurnNotificationPermission,
+  setSmartwatchTurnsEnabled,
+} from '@/lib/turnNotifications';
 import { RPE_SCALE, rpeLabel } from '@/lib/powerAndEffort';
 import type { ActivityType } from '@/lib/valhalla';
 import BeaconPanel from '@/components/BeaconPanel';
@@ -107,6 +120,8 @@ export default function RecordOverlay({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [voiceMuted, setVoiceMuted] = useState(false);
+  const [watchNotify, setWatchNotify] = useState(true);
+  const [navNotice, setNavNotice] = useState<string | null>(null);
   const [waypointDraft, setWaypointDraft] = useState<WaypointDraft | null>(null);
   /** Remounts the capture sheet so its name/category start fresh on every tap. */
   const [waypointDraftKey, setWaypointDraftKey] = useState(0);
@@ -130,18 +145,17 @@ export default function RecordOverlay({
   );
   const selectedGear = matchingGear.find((item) => item.id === gearId) ?? null;
 
-  // localStorage is client-only, so the mute preference loads after hydration.
+  // localStorage is client-only, so the mute/watch preferences load after hydration.
   useEffect(() => {
     setVoiceMuted(isRouteVoiceMuted());
+    setWatchNotify(loadSmartwatchTurnsEnabled());
   }, []);
 
   const guiding = Boolean(guideRoute) && active;
-  const guideProgress = useGuideProgress(
-    guideRoute,
-    recorder.livePosition,
-    guiding,
-    !voiceMuted,
-  );
+  const guideProgress = useGuideProgress(guideRoute, recorder.livePosition, guiding, !voiceMuted, {
+    activityType: recorder.activityType,
+    smartwatchEnabled: watchNotify,
+  });
 
   // ClimbPro: the climbs are derived once per guide route, and the live state is
   // an O(#climbs) scan of the current along-route distance, so no extra timers.
@@ -164,6 +178,12 @@ export default function RecordOverlay({
     return () => window.clearTimeout(timer);
   }, [waypointNotice]);
 
+  useEffect(() => {
+    if (!navNotice) return;
+    const timer = window.setTimeout(() => setNavNotice(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [navNotice]);
+
   const canMarkWaypoint =
     recorder.activityType === 'hike' &&
     (recorder.phase === 'recording' || recorder.phase === 'auto-paused');
@@ -183,6 +203,23 @@ export default function RecordOverlay({
       const next = !current;
       setRouteVoiceMuted(next);
       return next;
+    });
+  };
+
+  const toggleWatchNotify = () => {
+    const next = !watchNotify;
+    setWatchNotify(next);
+    setSmartwatchTurnsEnabled(next);
+    if (!next) return;
+
+    void requestTurnNotificationPermission().then((result) => {
+      if (!result.supported) {
+        setNavNotice('Notifikasi jam hanya tersedia di aplikasi Android.');
+        return;
+      }
+      if (!result.granted) {
+        setNavNotice('Izin notifikasi ditolak. Aktifkan Notifikasi ALLMOVA di pengaturan Android.');
+      }
     });
   };
 
@@ -235,6 +272,8 @@ export default function RecordOverlay({
           progress={guideProgress}
           muted={voiceMuted}
           onToggleVoice={toggleVoice}
+          watchEnabled={watchNotify}
+          onToggleWatch={toggleWatchNotify}
         />
       )}
 
@@ -288,7 +327,7 @@ export default function RecordOverlay({
         <div
           className={`pointer-events-none absolute inset-x-3 flex justify-center ${
             guiding && guideRoute
-              ? 'top-[calc(env(safe-area-inset-top)+6.4rem)]'
+              ? 'top-[calc(env(safe-area-inset-top)+8.4rem)]'
               : 'top-[calc(env(safe-area-inset-top)+4.5rem)]'
           }`}
         >
@@ -395,6 +434,15 @@ export default function RecordOverlay({
             role="status"
           >
             {waypointNotice}
+          </p>
+        )}
+
+        {navNotice && (
+          <p
+            className="mx-auto max-w-md rounded-xl border border-sky-400/40 bg-[#151B1D]/95 px-3 py-2 text-center text-xs font-semibold text-sky-200 shadow-lg"
+            role="status"
+          >
+            {navNotice}
           </p>
         )}
 
@@ -731,22 +779,28 @@ function GuideHud({
   progress,
   muted,
   onToggleVoice,
+  watchEnabled,
+  onToggleWatch,
 }: {
   route: GuideRoute;
   progress: GuideProgressState | null;
   muted: boolean;
   onToggleVoice: () => void;
+  watchEnabled: boolean;
+  onToggleWatch: () => void;
 }) {
   const offRoute = progress?.offRoute ?? false;
   const percent = Math.round((progress?.progress ?? 0) * 100);
   const label = offRoute
     ? `⚠ Di luar rute • ${Math.round(progress?.distanceToRouteMeters ?? 0)} m`
     : `Sisa ${formatGuideDistance(progress?.remainingMeters ?? route.distanceMeters)}`;
+  const nextTurn = progress?.nextTurn ?? null;
+  const distanceToTurn = progress?.distanceToNextTurnMeters ?? null;
 
   return (
     <div className="absolute left-3 right-[4.6rem] top-[calc(env(safe-area-inset-top)+3.2rem)] z-20 flex justify-center">
       <div
-        className={`relative flex h-9 w-full max-w-md items-center gap-2 overflow-hidden rounded-full border px-3 text-[11px] font-semibold shadow-lg backdrop-blur ${
+        className={`relative flex w-full max-w-md flex-col gap-1 overflow-hidden rounded-2xl border px-3 py-1.5 text-[11px] font-semibold shadow-lg backdrop-blur ${
           offRoute
             ? 'border-amber-300/50 bg-amber-500/95 text-slate-900'
             : 'border-sky-400/35 bg-[#151B1D]/92 text-slate-100'
@@ -754,28 +808,73 @@ function GuideHud({
         role="status"
         aria-live="polite"
       >
-        <Navigation
-          size={13}
-          className={`shrink-0 ${offRoute ? 'text-slate-900' : 'text-sky-300'}`}
-        />
-        <span className="min-w-0 truncate">{route.name}</span>
-        <span
-          className={`ml-auto shrink-0 tabular-nums ${offRoute ? '' : 'text-sky-200'}`}
-          aria-label={offRoute ? 'Di luar rute' : 'Sisa jarak'}
-        >
-          {label}
-        </span>
-        <button
-          type="button"
-          onClick={onToggleVoice}
-          aria-label={muted ? 'Aktifkan panduan suara' : 'Bisukan panduan suara'}
-          aria-pressed={!muted}
-          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${
-            offRoute ? 'text-slate-900 active:bg-black/10' : 'text-slate-300 active:bg-[#1E2E16]'
-          }`}
-        >
-          {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-        </button>
+        <div className="flex items-center gap-2">
+          <Navigation
+            size={13}
+            className={`shrink-0 ${offRoute ? 'text-slate-900' : 'text-sky-300'}`}
+          />
+          <span className="min-w-0 truncate">{route.name}</span>
+          <span
+            className={`ml-auto shrink-0 tabular-nums ${offRoute ? '' : 'text-sky-200'}`}
+            aria-label={offRoute ? 'Di luar rute' : 'Sisa jarak'}
+          >
+            {label}
+          </span>
+          <button
+            type="button"
+            onClick={onToggleVoice}
+            aria-label={muted ? 'Aktifkan panduan suara' : 'Bisukan panduan suara'}
+            aria-pressed={!muted}
+            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${
+              offRoute ? 'text-slate-900 active:bg-black/10' : 'text-slate-300 active:bg-[#1E2E16]'
+            }`}
+          >
+            {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+          </button>
+          <button
+            type="button"
+            onClick={onToggleWatch}
+            aria-label={
+              watchEnabled
+                ? 'Matikan notifikasi jam dan panduan belokan'
+                : 'Aktifkan notifikasi jam dan panduan belokan'
+            }
+            aria-pressed={watchEnabled}
+            title="Notifikasi Jam / Smartwatch"
+            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${
+              offRoute
+                ? 'text-slate-900 active:bg-black/10'
+                : watchEnabled
+                  ? 'text-[#B9F51E] active:bg-[#1E2E16]'
+                  : 'text-slate-400 active:bg-[#1E2E16]'
+            }`}
+          >
+            <Watch size={14} />
+          </button>
+        </div>
+
+        {nextTurn && (
+          <div
+            className={`flex items-center gap-1.5 rounded-xl px-1.5 py-0.5 ${
+              offRoute ? 'bg-black/10 text-slate-900' : 'bg-[#B9F51E]/15 text-[#D5FF24]'
+            }`}
+          >
+            <span aria-hidden="true" className="text-[13px] leading-none">
+              {turnArrow(nextTurn.direction)}
+            </span>
+            <span className="shrink-0 font-bold tabular-nums">
+              {formatTurnNotificationDistance(distanceToTurn ?? 0)}
+            </span>
+            <span className="shrink-0">• {turnDirectionLabel(nextTurn.direction)}</span>
+            {nextTurn.streetName && (
+              <span
+                className={`min-w-0 truncate ${offRoute ? 'text-slate-900/80' : 'text-slate-300'}`}
+              >
+                {nextTurn.streetName}
+              </span>
+            )}
+          </div>
+        )}
 
         <span className="absolute inset-x-0 bottom-0 h-[3px] bg-white/15">
           <span

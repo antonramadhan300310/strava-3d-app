@@ -34,6 +34,7 @@ const transpile = async (name) => {
 };
 
 await transpile('polyline');
+await transpile('valhallaTurns');
 await transpile('routeCoordinates');
 await transpile('valhalla');
 await transpile('gpx');
