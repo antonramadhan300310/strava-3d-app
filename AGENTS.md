@@ -359,6 +359,34 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   next-turn pill plus a **Watch** toggle persisted in `allmova_smartwatch_turns` (default on, so
   `localStorage` remains the only storage). Every native call no-ops on the web. OTA-safe: JS/TS
   only. Tests: `node scripts/turn-navigation.test.mjs`.
+- `android/.../NavigationEngine.java` + `AllmovaTrackingService` + `src/lib/nativeNavigation.ts` —
+  **Fase B: native screen-off turn-by-turn, watch card & Indonesian TTS**. `NavigationEngine` is
+  Android-free maths mirroring the web layer: projection onto the guide polyline
+  (`alongMeters`/`remainingMeters`/`distanceToRouteMeters`), off-route hysteresis at
+  `OFF_ROUTE_ENTER_METERS` 45 / `OFF_ROUTE_EXIT_METERS` 35, arrival at `ARRIVAL_RADIUS_METERS` 30,
+  `OFF_ROUTE_COOLDOWN_MS` 60 s, and `stageFor` with `CYCLING_APPROACH/EXECUTE` 150/30 m and
+  `ON_FOOT_APPROACH/EXECUTE` 50/15 m. `NavigationEngine.Session.onFix()` keeps `announcedStage`
+  per turn index, so a maneuver fires at most twice (approach → execute); `cardText` renders the
+  watch layout (`↱ 150m • Belok Kanan` over `Jl. Cibeureum • Sisa 6.4 km`, `⚠️ Keluar Jalur`,
+  `✓ Kembali ke Rute`, `✓ Tiba di Tujuan`) and `spokenText` the Indonesian cue
+  (`Dalam 150 meter, belok kanan ke …` / `Sekarang belok kanan …`). The service stores the route
+  (`coordinates` `[lat, lng]`, `turns`, `activityType`, `notificationsEnabled`, `voiceEnabled`)
+  from the plugin, keeps it in `pendingRouteJson` so a route chosen before Start survives, applies
+  it in `onCreate`/`onStartCommand`, and runs `handleNavigation()` on every fix. Cards go to a
+  **separate** channel `allmova_navigation_turns` at `IMPORTANCE_HIGH` (the tracking channel stays
+  LOW) with the fixed `NAVIGATION_NOTIFICATION_ID` 1002, and `clearNavigation()` /
+  `onDestroy()` cancels it. Voice uses the platform `TextToSpeech` (no new dependency),
+  `new Locale("id", "ID")` with a fallback to the device locale,
+  `AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`, `QUEUE_FLUSH`, and
+  `stop()`/`shutdown()` in `onDestroy()`. Bridge: `AllmovaTrackingPlugin.hasNativeNavigation` /
+  `setNavigationRoute` / `clearNavigationRoute` / `updateNavigationPrefs`, mirrored by
+  `nativeTrackingService.ts` (`hasNativeNavigation()` caches the answer and treats a rejected
+  call — an older APK — as `false`). `buildNativeNavigationPayload(route, options)` is the pure
+  mapper (`[lat,lng]`, range-checked, turns rounded). `useGuideProgress` pushes the payload plus
+  both toggles to the service and, when the native engine answers, silences its own
+  `postTurnNotification`/`routeVoice` triggers so the screen-on case never buzzes or speaks twice
+  — `GuideHud` still renders the JS progress. **New APK required.** Tests:
+  `npm run test:native-nav`.
 - `src/lib/hikeWaypoints.ts` + `src/lib/waypointMarker.ts` + `src/components/HikeWaypointSheet.tsx`
   + `src/components/WaypointList.tsx` + `src/components/WaypointOverlayCard.tsx` — **Tandai Pos**
   for Mode Hike. `HikeWaypoint` (`id`, `name`, `category` `pos|water|camp|summit|basecamp`, `lat`,
@@ -755,7 +783,15 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   engine Strava uses and keeps the stream alive with the screen locked in a pocket. Cached
   fixes (older than 30 s) and anything worse than 100 m are dropped. Started/stopped from the
   `AllmovaTrackingPlugin` (`startTrackingService` / `stopTrackingService`), which is
-  registered in `MainActivity.onCreate` before `super.onCreate`.
+  registered in `MainActivity.onCreate` before `super.onCreate`. Since Fase B the same service
+  also owns the navigation engine: it keeps the active route (JSON pushed by the plugin into
+  `pendingRouteJson`, re-applied on `onCreate`/`onStartCommand`) and calls
+  `NavigationEngine.Session.onFix()` from `handleNavigation()` for every fix, then posts the
+  maneuver on `allmova_navigation_turns` (HIGH, id 1002) and speaks it through
+  `android.speech.tts.TextToSpeech` (`id-ID`, `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`).
+- `android/app/src/main/java/com/allmova/app/NavigationEngine.java` — Android-free navigation
+  maths (projection, off-route hysteresis, arrival, per-sport triggers, card/TTS text), so the
+  service stays a thin notification/TTS shell and the thresholds are testable.
 - `android/app/src/main/java/com/allmova/app/GpsFixBuffer.java` — every fix the service
   receives is appended to an in-memory list (capped at 60k) **and** to
   `filesDir/allmova_gps_buffer.jsonl`, so a throttled/frozen WebView — or a process death —
@@ -772,7 +808,9 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   runs, and once more before Finish); buffered fixes skip the 60 s live-freshness gate and
   duplicates are dropped by the filter's timestamp gate. Also exposes `saveMediaToGallery`
   for the MediaStore gallery write (`Pictures/ALLMOVA`, `Movies/ALLMOVA`; `IS_PENDING` on
-  API 29+, legacy path + media scan below that).
+  API 29+, legacy path + media scan below that). Navigation bridge: `hasNativeNavigation()`
+  (cached, `false` when the APK rejects the unknown method), `setNativeNavigationRoute`,
+  `clearNativeNavigationRoute`, `updateNativeNavigationPrefs` — all no-ops off Android.
 - `src/lib/otaUpdater.ts` + `src/components/OtaUpdateManager.tsx` — `@capgo/capacitor-updater`
   with `autoUpdate: false`. `AppShell` calls `notifyAppReady()` at module load (before React
   renders, so a crash in any screen cannot trigger capgo's auto-rollback). On launch the app
@@ -834,6 +872,7 @@ npm run test:manifest       # Android 13/14 manifest merge, google-services gati
 node scripts/hike-waypoints.test.mjs  # pos numbering, parse/fallback, flyover overlay timing
 node scripts/beacon.test.mjs         # beacon token, 150-point downsample, share URL, offline catch-up
 node scripts/turn-navigation.test.mjs  # turn derivation, next-turn maths, adaptive trigger/anti-spam, watch card text, Valhalla maneuvers
+npm run test:native-nav              # native payload mapping + Java contract (HIGH channel, id 1002, 45/35 m, 150/30 & 50/15 m, id-ID TTS)
 npm run test:hudvideo       # elapsed→progress, 30 s trim clamp, video↔GPS sync, sample windows (scripts/hud-video.test.mjs)
 npm run test:yearvideo      # year video plan: period filter/labels/sub-periods, chronological order, [-1,1] normalisation, milestones, cumulative counters, monthly running date (scripts/year-video-plan.test.mjs)
 npm test                    # all of the above (the waypoint suite is run separately)
@@ -921,6 +960,19 @@ The product/technical documentation lives in `docs/` and is kept in sync with `m
 
 Recently shipped and stable on `main`:
 
+- **Fase B — Mesin Turn-by-Turn Native (Layar Mati), Notifikasi Smartwatch & TTS Bahasa Indonesia**
+  — `NavigationEngine.java` (Android-free) projects every fix onto the guide polyline with 45/35 m
+  off-route hysteresis, a 30 m arrival radius, a 60 s off-route cooldown and adaptive 150/30 m
+  (cycling) / 50/15 m (run/walk/hike) triggers capped at two alerts per maneuver.
+  `AllmovaTrackingService` holds the route (pushed by the plugin, kept in `pendingRouteJson`),
+  runs `handleNavigation()` per fix, posts watch-sized cards on the separate
+  `allmova_navigation_turns` HIGH channel with the fixed id 1002 and speaks Indonesian cues through
+  the platform `TextToSpeech` (`id-ID`, `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`, shut down in
+  `onDestroy()`). `hasNativeNavigation()` / `setNavigationRoute` / `clearNavigationRoute` /
+  `updateNavigationPrefs` are mirrored in `nativeTrackingService.ts`, `nativeNavigation.ts` builds
+  the payload, and `useGuideProgress` silences its own notifications/voice when the native engine
+  answers (no double alerts) while `GuideHud` keeps rendering the JS progress. **New APK required.**
+  Tests: `npm run test:native-nav`.
 - **Fase A — Navigasi Turn-by-Turn & Notifikasi Smartwatch** — `RouteTurn` +
   `deriveTurnsFromCoordinates` in `guideRoute.ts`, `nextTurn`/`distanceToNextTurnMeters` in
   `computeGuideProgress`, Valhalla maneuver extraction in `valhallaTurns.ts` (also carried by
@@ -1089,5 +1141,12 @@ a backgrounded WebView freezes `setInterval` → derive durations from `Date.now
 filter straight-lines the track after a gap → accept the first fix after a >15 s gap untouched; always
 run `./gradlew compileReleaseJavaWithJavac` before a PR that touches `android/`.
 
-Current focus: field-test the new APK in a jacket pocket with the screen off against Strava, then
-validate the Offline Maps download size and offline rendering on a real device.
+Current focus: field-test the new APK in a jacket pocket with the screen off against Strava while
+following a guide route (watch cards, Indonesian TTS, off-route/arrived), then validate the Offline
+Maps download size and offline rendering on a real device.
+
+A Gradle build is not always available (Gradle 8.2.1 needs JDK 17 and a full SDK download). When it
+is not, still verify the Java: `javac` every file in `android/app/src/main/java/com/allmova/app`
+against `android.jar` (API 35) + `androidx.core` + `play-services-location{,-base,-tasks}` with small
+`com.getcapacitor`/`R` stubs. `NavigationEngine.java` has no Android API dependency, so it can be
+compiled with any `org.json` jar and driven directly to check the trigger/hysteresis behaviour.

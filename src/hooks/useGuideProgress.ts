@@ -2,6 +2,13 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { computeGuideProgress, type GuideProgress, type GuideRoute } from '@/lib/guideRoute';
+import { buildNativeNavigationPayload } from '@/lib/nativeNavigation';
+import {
+  clearNativeNavigationRoute,
+  hasNativeNavigation,
+  setNativeNavigationRoute,
+  updateNativeNavigationPrefs,
+} from '@/lib/nativeTrackingService';
 import { announceRouteEvent, announceTurnCue, resetRouteVoiceSession } from '@/lib/routeVoice';
 import {
   advanceTurnNotifications,
@@ -33,6 +40,13 @@ export type GuideProgressOptions = {
  * Turn alerts run through the pure `advanceTurnNotifications` state machine, so
  * each maneuver fires at most twice and an off-route ping is throttled to once
  * per minute.
+ *
+ * On an APK that ships the native screen-off engine (`hasNativeNavigation()`)
+ * the foreground service owns the notifications and the voice, because a frozen
+ * WebView cannot keep guiding with the screen off. The route and both toggles
+ * are pushed to the service and the JS alerts stay silent, so a phone with the
+ * screen on never buzzes or speaks twice. The returned state is unchanged, so
+ * `GuideHud` keeps updating from the JS progress.
  */
 export function useGuideProgress(
   route: GuideRoute | null,
@@ -46,6 +60,18 @@ export function useGuideProgress(
   const offRouteRef = useRef(false);
   const arrivedRef = useRef(false);
   const trackerRef = useRef(createTurnTrackerState());
+  /** The capability cannot change while the bundle is loaded. */
+  const [nativeEngine, setNativeEngine] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void hasNativeNavigation().then((available) => {
+      if (!cancelled) setNativeEngine(available);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     offRouteRef.current = false;
@@ -59,9 +85,45 @@ export function useGuideProgress(
 
   // Prime the channel + permission before the first maneuver, not at it.
   useEffect(() => {
-    if (!active || !route || !smartwatchEnabled) return;
+    if (!active || !route || !smartwatchEnabled || nativeEngine) return;
     void ensureTurnNotificationReady();
-  }, [active, route, smartwatchEnabled]);
+  }, [active, route, smartwatchEnabled, nativeEngine]);
+
+  // Fase B: hand the session to the native engine, and drop it on a route
+  // change, on stop or on unmount so the service never guides a stale road.
+  useEffect(() => {
+    if (!nativeEngine) return;
+
+    if (!active || !route) {
+      void clearNativeNavigationRoute();
+      return;
+    }
+
+    const payload = buildNativeNavigationPayload(route, {
+      activityType,
+      notificationsEnabled: smartwatchEnabled,
+      voiceEnabled,
+    });
+    if (!payload) {
+      void clearNativeNavigationRoute();
+      return;
+    }
+    void setNativeNavigationRoute(payload);
+  }, [nativeEngine, active, route, activityType, smartwatchEnabled, voiceEnabled]);
+
+  // The toggles also change on their own (HUD "Suara"/"Notifikasi Jam"), so the
+  // preferences get their own lightweight pass.
+  useEffect(() => {
+    if (!nativeEngine || !active || !route) return;
+    void updateNativeNavigationPrefs({ notificationsEnabled: smartwatchEnabled, voiceEnabled });
+  }, [nativeEngine, active, route, smartwatchEnabled, voiceEnabled]);
+
+  useEffect(() => {
+    if (!nativeEngine) return;
+    return () => {
+      void clearNativeNavigationRoute();
+    };
+  }, [nativeEngine]);
 
   useEffect(() => {
     if (!route || !position || !active) {
@@ -78,7 +140,7 @@ export function useGuideProgress(
     else if (wasOff && progress.distanceToRouteMeters <= OFF_ROUTE_EXIT_METERS) offRoute = false;
     offRouteRef.current = offRoute;
 
-    if (voiceEnabled) {
+    if (voiceEnabled && !nativeEngine) {
       if (!wasOff && offRoute) announceRouteEvent('off-route');
       else if (wasOff && !offRoute) announceRouteEvent('back-on-route');
     }
@@ -89,7 +151,7 @@ export function useGuideProgress(
       progress.distanceToFinishMeters <= ARRIVAL_RADIUS_METERS
     ) {
       arrivedRef.current = true;
-      if (voiceEnabled) announceRouteEvent('arrived');
+      if (voiceEnabled && !nativeEngine) announceRouteEvent('arrived');
     }
 
     // A turn alert while off the route would only confirm the wrong road: the
@@ -105,20 +167,24 @@ export function useGuideProgress(
     });
     trackerRef.current = advanced.state;
 
-    for (const event of advanced.events) {
-      if (smartwatchEnabled) void postTurnNotification(event);
-      if (voiceEnabled && event.kind === 'turn') {
-        announceTurnCue({
-          direction: event.turn.direction,
-          stage: event.stage,
-          distanceMeters: event.distanceMeters,
-          streetName: event.turn.streetName,
-        });
+    // The native service already posted/spoke these; re-firing them here would
+    // double every alert while the screen is on.
+    if (!nativeEngine) {
+      for (const event of advanced.events) {
+        if (smartwatchEnabled) void postTurnNotification(event);
+        if (voiceEnabled && event.kind === 'turn') {
+          announceTurnCue({
+            direction: event.turn.direction,
+            stage: event.stage,
+            distanceMeters: event.distanceMeters,
+            streetName: event.turn.streetName,
+          });
+        }
       }
     }
 
     setState({ ...progress, offRoute });
-  }, [route, position, active, voiceEnabled, activityType, smartwatchEnabled]);
+  }, [route, position, active, voiceEnabled, activityType, smartwatchEnabled, nativeEngine]);
 
   return state;
 }

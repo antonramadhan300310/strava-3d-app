@@ -334,6 +334,32 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
     panggilan native no-op di web. OTA-safe: JS/TS saja, tanpa `android/`, `capacitor.config.ts`,
     atau `package.json`. Tes: `node scripts/turn-navigation.test.mjs`.
 
+25. **Fase B — Mesin Turn-by-Turn Native (Layar Mati), Notifikasi Smartwatch & TTS Bahasa
+    Indonesia** — `android/.../NavigationEngine.java` (murni, tanpa API Android) memproyeksikan
+    setiap fix ke polyline rute: `alongMeters`/`remainingMeters`/`distanceToRouteMeters`, histeresis
+    off-route **45 m masuk / 35 m kembali**, tiba **< 30 m** dari titik akhir, cooldown off-route
+    **60 detik**, dan pemicu adaptif **150/30 m (sepeda)** serta **50/15 m (run/walk/hike)** dengan
+    maksimal **2 pemicu per belokan** (approach → execute lewat `announcedStage` per indeks
+    belokan). `AllmovaTrackingService` menyimpan state rute (`coordinates` `[lat, lng]`, `turns`,
+    `activityType`, `notificationsEnabled`, `voiceEnabled`) yang dikirim web lewat plugin dan
+    bertahan sebelum service hidup (`pendingRouteJson` + `applyPendingNavigation()` di
+    `onCreate`/`onStartCommand`); `handleNavigation()` menjalankan mesin untuk setiap fix lalu
+    memposting kartu di channel **terpisah** `allmova_navigation_turns` **IMPORTANCE_HIGH**
+    (`allmova_tracking_channel` tetap LOW) dengan **id tetap 1002**, sehingga kartu baru
+    menggantikan yang lama dan otomatis di-mirror + bergetar di jam. Judul
+    `↱ 150m • Belok Kanan` / `⚠️ Keluar Jalur` / `✓ Kembali ke Rute` / `✓ Tiba di Tujuan`, isi
+    `Jl. Cibeureum • Sisa 6.4 km`. TTS memakai `android.speech.tts.TextToSpeech` bawaan (tanpa
+    dependency baru) dengan `new Locale("id", "ID")` (fallback locale default bila `id-ID` tidak
+    ada), `AudioAttributes` `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`, `QUEUE_FLUSH`, serta
+    `stop()`/`shutdown()` rapi di `clearNavigation()`/`onDestroy()`. Jembatan:
+    `AllmovaTrackingPlugin.hasNativeNavigation`, `setNavigationRoute`, `clearNavigationRoute`,
+    `updateNavigationPrefs` dicerminkan `src/lib/nativeTrackingService.ts` dengan *feature-detect*
+    aman (`catch → false`); payload dibangun `src/lib/nativeNavigation.ts` (murni & teruji).
+    `useGuideProgress` mengirim rute + toggle ke service native dan **mematikan pemicu
+    notifikasi/suara JS** saat `hasNativeNavigation()` benar (banner `GuideHud` tetap dari progres
+    JS), dan tetap memakai fallback Fase A di APK lama/web. **Wajib build APK baru** (perubahan
+    `android/`). Tes: `npm run test:native-nav`.
+
 
 ## 2. Masalah yang Sudah Terselesaikan & Pelajaran Penting
 
@@ -352,19 +378,23 @@ Ringkasan fitur & perbaikan terakhir (terbaru di bawah):
 | Notifikasi navigasi tidak muncul di jam | Channel `IMPORTANCE_DEFAULT` tidak di-mirror ke wearable | Channel khusus `allmova_navigation_turns` dengan **importance 4 (HIGH)** + satu id notifikasi tetap agar kartu baru menggantikan lama. |
 | Notifikasi belokan beruntun / getar terus saat berhenti di pinggir | Tidak ada anti-spam | `advanceTurnNotifications`: maksimal **2 notifikasi per belokan** dan **cooldown 60 detik** untuk `Keluar Jalur`. |
 | Ikon launcher hanya latar gelap + pendaran, huruf "A" hilang | Bitmap `ic_launcher_foreground.png` diletakkan di `mipmap-anydpi-v26` → aapt menyimpannya dengan **`DENSITY_ANY` (0xFFFE)** dan loader memakai nilai itu sebagai `BitmapFactory.inDensity`, jadi mark digambar ~0,6 % ukuran | Foreground **hanya** di `mipmap-{mdpi…xxxhdpi}`; `anydpi-v26` khusus XML adaptive-icon. `npm run test:icons` menolak bitmap di `anydpi` dan memeriksa mark benar-benar tergambar di tengah. |
+| Navigasi mati saat layar mati / HP di kantong | WebView di-throttle → `setInterval` dan callback GPS JS berhenti, jadi notifikasi belokan & suara tidak pernah jalan | Mesin navigasi dipindah ke **foreground service native** (`NavigationEngine` + `handleNavigation`) yang menumpang fix GPS service; JS hanya mengirim rute lalu mematikan pemicunya sendiri (`hasNativeNavigation()`), jadi tidak ada notifikasi/suara ganda saat layar menyala. |
+| `gradlew` tidak bisa dipakai di lingkungan tanpa Android SDK | Gradle 8.2.1 butuh JDK 17 dan unduhan SDK besar | Verifikasi Java tetap bisa: `javac` semua `android/.../*.java` melawan `android.jar` API 35 + `androidx.core`/`play-services-*`, dengan stub `com.getcapacitor` + `R`. `NavigationEngine` (tanpa API Android) juga dijalankan langsung untuk menguji ambang belokan/off-route. |
 
 **Aturan proses:** bila PR menyentuh `android/`, **wajib** jalankan
-`./gradlew compileReleaseJavaWithJavac` sebelum membuka PR agar Java terkompilasi. Perubahan yang
-hanya menyentuh `src/` cukup dirilis via OTA (lihat
+`./gradlew compileReleaseJavaWithJavac` sebelum membuka PR agar Java terkompilasi (bila Gradle/SDK
+tidak tersedia, minimal `javac` seluruh `android/.../*.java` melawan `android.jar` — lihat baris
+pelajaran di atas). Perubahan yang hanya menyentuh `src/` cukup dirilis via OTA (lihat
 [ARCHITECTURE_AND_STACK.md §7](./ARCHITECTURE_AND_STACK.md#7-alur-rilis-ota-vs-build-apk-baru)).
 
 ## 3. Status Saat Ini & Fokus Berikutnya
 
 - **Status:** `main` hijau; seluruh fitur di [PRD.md](./PRD.md) sudah terimplementasi. Dokumentasi
-  (`docs/`) baru disinkronkan penuh dengan kode per 30 November 2026.
-- **Fokus terdekat:** verifikasi lapangan APK baru — rekam di kantong jaket dengan layar mati,
-  bandingkan langsung dengan Strava (akurasi track, jarak, elevasi, konsumsi baterai, dan
-  perilaku auto-pause/resume).
+  (`docs/`) baru disinkronkan penuh dengan kode per 30 November 2026 (termasuk Fase B navigasi native).
+- **Fokus terdekat:** verifikasi lapangan APK baru — rekam di kantong jaket dengan layar mati sambil
+  mengikuti rute (notifikasi belokan di jam, TTS Bahasa Indonesia, off-route/arrived), lalu
+  bandingkan langsung dengan Strava (akurasi track, jarak, elevasi, konsumsi baterai, perilaku
+  auto-pause/resume).
 - **Berikutnya:** persiapan fitur **Peta Offline** (cache tile vektor/DEM area terpilih agar
   perencanaan & flyover tetap jalan tanpa sinyal) — lihat Roadmap di [PRD.md](./PRD.md#6-roadmap--backlog-selanjutnya).
 
@@ -380,7 +410,8 @@ hanya menyentuh `src/` cukup dirilis via OTA (lihat
 | Power/profil | `src/lib/powerAndEffort.ts`, `src/lib/riderProfile.ts`, `src/components/AthleteProfileSheet.tsx` |
 | Langganan | `src/lib/subscription.ts`, `src/lib/planState.ts`, `src/lib/subscriptionAndDeviceGuard.ts`, `src/context/AuthContext.tsx` |
 | Notifikasi | `src/lib/announcements.ts`, `src/context/AnnouncementsContext.tsx`, `src/components/NotificationBell.tsx` |
-| Navigasi belokan & jam | `src/lib/guideRoute.ts`, `src/lib/valhallaTurns.ts`, `src/lib/turnNotifications.ts`, `src/hooks/useGuideProgress.ts`, `src/lib/routeVoice.ts` |
+| Navigasi belokan & jam | `src/lib/guideRoute.ts`, `src/lib/valhallaTurns.ts`, `src/lib/turnNotifications.ts`, `src/hooks/useGuideProgress.ts`, `src/lib/routeVoice.ts`, `src/lib/nativeNavigation.ts` |
+| Navigasi native (layar mati) | `android/.../NavigationEngine.java`, `android/.../AllmovaTrackingService.java`, `android/.../AllmovaTrackingPlugin.java`, `src/lib/nativeTrackingService.ts` |
 | Beacon (berbagi lokasi) | `src/lib/beaconService.ts`, `src/hooks/useBeacon.ts`, `src/components/BeaconPanel.tsx` |
 | Rekap tahunan & video | `src/lib/yearSummary.ts`, `src/components/YearInSportSheet.tsx`, `src/lib/yearVideoPlan.ts`, `src/lib/yearVideoExporter.ts`, `src/components/YearInSportVideoSheet.tsx` |
 | OTA | `src/lib/otaUpdater.ts`, `src/components/OtaUpdateManager.tsx` |
