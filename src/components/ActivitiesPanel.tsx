@@ -540,7 +540,7 @@ function ActivityCard({
 
           <span className="mt-2 grid grid-cols-3 gap-1">
             <CardMetric label="Jarak" value={`${formatDistanceKm(activity.distanceMeters)} km`} />
-            <CardMetric label="Elevasi" value={`${Math.round(activity.elevationGain)} m`} />
+            <CardMetric label="Elevasi (D+)" value={`${Math.round(activity.elevationGain)} m`} />
             <CardMetric label="Durasi" value={formatDuration(activity.durationSeconds)} />
           </span>
         </span>

@@ -116,6 +116,31 @@ const transpile = async (name) => {
 
 await transpile('polyline');
 await transpile('valhalla');
+await transpile('recordingDuration');
+await transpile('hikeWaypoints');
+await transpile('userStorage');
+await transpile('offlineActivityQueue');
+
+// The queue persists through `window.localStorage`, which Node does not have.
+const memoryStorage = new Map();
+globalThis.window = {
+  localStorage: {
+    getItem: (key) => (memoryStorage.has(key) ? memoryStorage.get(key) : null),
+    setItem: (key, value) => memoryStorage.set(key, String(value)),
+    removeItem: (key) => memoryStorage.delete(key),
+  },
+};
+
+// Only the database boundary is replaced: the queue, the elevation maths and
+// the enrichment request all run for real.
+const supabaseStub = path.join(tempDir, 'supabase.mjs');
+await writeFile(
+  supabaseStub,
+  [
+    'export const savedActivities = [];',
+    'export async function saveRecordedActivity(activity) { savedActivities.push(activity); }',
+  ].join('\n'),
+);
 
 const results = [];
 async function check(name, fn) {
@@ -135,6 +160,7 @@ try {
     measureTrackDeviation,
     snapRouteToRoad,
     enrichRecordedTrack,
+    calculateElevationGain,
   } = await import(pathToFileURL(path.join(tempDir, 'valhalla.mjs')).href);
 
   const original = straightTrace();
@@ -240,11 +266,158 @@ try {
     await withFetch(failing, async () => {
       const result = await enrichRecordedTrack(original);
       assert.equal(result.usedGpsAltitude, true);
+      assert.equal(result.elevationSource, 'gps');
       assert.deepEqual(
         result.coordinates.map((point) => point.slice(0, 3)),
         original.map((point) => point.slice(0, 3)),
       );
     });
+  });
+
+  await check('a single known altitude yields 0 m and never becomes sea level', async () => {
+    const failing = async () => {
+      throw new Error('offline');
+    };
+    const partial = [
+      tracePoint({ north: 0, ele: 701 }),
+      tracePoint({ north: 10, ele: null }),
+      tracePoint({ north: 20, ele: null }),
+    ];
+
+    assert.equal(calculateElevationGain([[0, 0, 701], [0, 0, null], [0, 0, null]]), 0);
+
+    await withFetch(failing, async () => {
+      const result = await enrichRecordedTrack(partial);
+      assert.equal(result.elevationSource, 'unavailable');
+      assert.equal(result.elevationGainMeters, 0);
+      // The unknown tail is carried from the only known fix, not written as 0.
+      assert.deepEqual(result.coordinates.map((point) => point[2]), [701, 701, 701]);
+    });
+  });
+
+  await check('an empty range_height keeps the GPS altitudes', async () => {
+    const gps = [
+      tracePoint({ north: 0, ele: 700 }),
+      tracePoint({ north: 10, ele: 720 }),
+      tracePoint({ north: 20, ele: null }),
+    ];
+
+    await withFetch(
+      async (url) => {
+        assert.ok(String(url).endsWith('/height'));
+        return jsonResponse({ range_height: [] });
+      },
+      async () => {
+        const result = await enrichRecordedTrack(gps);
+        assert.equal(result.elevationSource, 'gps');
+        assert.deepEqual(result.coordinates.map((point) => point[2]), [700, 720, 720]);
+        assert.equal(result.elevationGainMeters, 20);
+      },
+    );
+  });
+
+  await check('a partial range_height does not repeat the last height', async () => {
+    // GPS altitudes stay distinct from the DEM's last sample, so a tail that
+    // repeats 710 m can only come from the old clamp-to-last bug.
+    const trace = [700, 710, 900, 910, 920].map((ele, index) =>
+      tracePoint({ north: index * 10, ele }),
+    );
+
+    await withFetch(
+      async () =>
+        jsonResponse({
+          range_height: [
+            [0, 700],
+            [10, 710],
+          ],
+        }),
+      async () => {
+        const result = await enrichRecordedTrack(trace);
+        assert.equal(result.elevationSource, 'gps');
+        assert.deepEqual(
+          result.coordinates.map((point) => point[2]),
+          [700, 710, 900, 910, 920],
+        );
+      },
+    );
+  });
+
+  await check('non-finite height samples fall back to GPS for the rest', async () => {
+    const trace = [700, 710, 900, 910].map((ele, index) =>
+      tracePoint({ north: index * 10, ele }),
+    );
+
+    await withFetch(
+      async () =>
+        jsonResponse({
+          range_height: [
+            [0, 700],
+            [10, Number.NaN],
+          ],
+        }),
+      async () => {
+        const result = await enrichRecordedTrack(trace);
+        assert.equal(result.elevationSource, 'gps');
+        assert.deepEqual(result.coordinates.map((point) => point[2]), [700, 710, 900, 910]);
+      },
+    );
+  });
+
+  await check('a constant DEM profile adds no climb', async () => {
+    const trace = straightTrace(5);
+    await withFetch(
+      async () =>
+        jsonResponse({ range_height: trace.map((_, index) => [index * 10, 700]) }),
+      async () => {
+        const result = await enrichRecordedTrack(trace);
+        assert.equal(result.elevationSource, 'dem');
+        assert.equal(result.elevationGainMeters, 0);
+        assert.ok(result.coordinates.every((point) => point[2] === 700));
+      },
+    );
+  });
+
+  await check('a queued 0 m recording is re-enriched before upload', async () => {
+    const { enqueueOfflineActivity, flushOfflineActivityQueue } = await import(
+      pathToFileURL(path.join(tempDir, 'offlineActivityQueue.mjs')).href
+    );
+    const { savedActivities } = await import(pathToFileURL(supabaseStub).href);
+
+    enqueueOfflineActivity('queue-user', {
+      title: 'Rekaman offline',
+      activityType: 'cycling',
+      distanceMeters: 30,
+      elevationGain: 0,
+      elevationSource: 'unavailable',
+      durationSeconds: 60,
+      coordinates: [
+        tracePoint({ north: 0, ele: 700 }),
+        tracePoint({ north: 10, ele: 700 }),
+        tracePoint({ north: 20, ele: null }),
+      ],
+      weather: null,
+      rpe: null,
+      waypoints: [],
+      gearId: null,
+    });
+
+    await withFetch(
+      async () =>
+        jsonResponse({
+          range_height: [
+            [0, 700],
+            [10, 710],
+            [20, 720],
+          ],
+        }),
+      async () => {
+        assert.equal(await flushOfflineActivityQueue('queue-user'), 1);
+      },
+    );
+
+    assert.equal(savedActivities.length, 1);
+    assert.equal(savedActivities[0].elevationGain, 20);
+    assert.equal(savedActivities[0].elevationSource, 'dem');
   });
 } finally {
   await rm(tempDir, { recursive: true, force: true });

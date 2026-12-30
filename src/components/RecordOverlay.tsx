@@ -537,10 +537,22 @@ export default function RecordOverlay({
               <SummaryItem label="Jarak" value={`${(recorder.finishResult.distanceMeters / 1000).toFixed(2)} km`} />
               <SummaryItem label="Durasi" value={formatDuration(recorder.finishResult.durationSeconds)} />
               <SummaryItem
-                label={recorder.finishResult.usedGpsAltitude ? 'Elevasi GPS' : 'Elevasi'}
+                label={
+                  recorder.finishResult.elevationSource === 'gps'
+                    ? 'Elevasi GPS (D+)'
+                    : 'Elevasi (D+)'
+                }
                 value={`${recorder.finishResult.elevationGainMeters} m`}
               />
             </dl>
+
+            {recorder.finishResult.elevationSource !== 'dem' && (
+              <p className="mb-3 text-[11px] text-amber-200/90">
+                {recorder.finishResult.elevationSource === 'gps'
+                  ? 'Elevasi kontur tidak tersedia; total tanjakan dihitung dari altitude GPS.'
+                  : 'Data elevasi belum tersedia. Setelah tersimpan, gunakan "Koreksi Elevasi" di detail aktivitas.'}
+              </p>
+            )}
 
             {recorder.finishResult.movingSeconds > 0 &&
               recorder.finishResult.movingSeconds <

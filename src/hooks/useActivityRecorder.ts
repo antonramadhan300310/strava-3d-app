@@ -34,7 +34,12 @@ import {
   type LocationWatch,
 } from '@/lib/location';
 import { clearSession, loadSession, saveSession, type SavedSession } from '@/lib/session';
-import { enrichRecordedTrack, type ActivityType } from '@/lib/valhalla';
+import {
+  enrichRecordedTrack,
+  type ActivityType,
+  type ElevationSource,
+  type TrackCoordinate,
+} from '@/lib/valhalla';
 import { isSupabaseConfigured, saveRecordedActivity } from '@/lib/supabase';
 import { invalidateHeatmapCache } from '@/lib/heatmapCache';
 import { enqueueOfflineActivity } from '@/lib/offlineActivityQueue';
@@ -79,6 +84,8 @@ export type FinishResult = {
   /** Time actually spent moving, derived from the GPS timestamps. */
   movingSeconds: number;
   usedGpsAltitude: boolean;
+  /** Where the saved elevation profile came from; drives the UI hint. */
+  elevationSource: ElevationSource;
   /** Set when the track clearly lost its GPS signal (see `trackGapWarning`). */
   trackWarning: string | null;
 };
@@ -570,10 +577,12 @@ export function useActivityRecorder() {
     // The cleaned GPS line is the final geometry; it is never re-routed, so a
     // flyover or an off-road trail keeps the path the athlete actually rode.
     const cleaned = cleanupRecordedPolyline(recorded);
-    const gpsTrack: LngLatEle[] = cleaned.map((point) => [
+    // A fix with no altitude keeps `null`: forcing it to `0` would read as sea
+    // level and either erase a real climb or invent one at the next fix.
+    const gpsTrack: TrackCoordinate[] = cleaned.map((point) => [
       point.lng,
       point.lat,
-      Number.isFinite(point.ele ?? NaN) ? (point.ele as number) : 0,
+      point.ele !== null && Number.isFinite(point.ele) ? point.ele : null,
       point.time,
     ]);
 
@@ -581,15 +590,21 @@ export function useActivityRecorder() {
     // position of every point stays exactly as recorded.
     const enriched = await enrichRecordedTrack(gpsTrack);
     const coordinates = enriched.coordinates;
-    const usedGpsAltitude = enriched.usedGpsAltitude;
 
     // Phone altitude is noisy enough to invent hundreds of metres of climb; the
     // smoothed, deadbanded sum is only used when the DEM profile was unavailable.
-    const gpsAltitudeGain = smoothedElevationGain(
-      cleaned
-        .map((point) => point.ele)
-        .filter((value): value is number => value !== null && Number.isFinite(value)),
-    );
+    // Only fixes that actually carried an altitude feed the sum.
+    const gpsAltitudes = cleaned
+      .map((point) => point.ele)
+      .filter((value): value is number => value !== null && Number.isFinite(value));
+    const gpsAltitudeGain = smoothedElevationGain(gpsAltitudes);
+    const elevationSource: ElevationSource =
+      enriched.elevationSource === 'dem'
+        ? 'dem'
+        : gpsAltitudes.length >= 2
+          ? 'gps'
+          : 'unavailable';
+    const usedGpsAltitude = elevationSource !== 'dem';
 
     const durationSeconds = resolveRecordingDurations({
       startedAt: clockRef.current.startedAt,
@@ -605,6 +620,7 @@ export function useActivityRecorder() {
       durationSeconds: durationSeconds.elapsedSeconds,
       movingSeconds: durationSeconds.movingSeconds,
       usedGpsAltitude,
+      elevationSource,
       trackWarning: trackGapWarning(cleaned, durationSeconds.elapsedSeconds),
     };
 
@@ -613,9 +629,11 @@ export function useActivityRecorder() {
     phaseRef.current = 'paused';
     persist();
     setNotice(
-      usedGpsAltitude
-        ? 'Rekaman GPS asli disimpan. Elevasi kontur tidak tersedia, memakai elevasi GPS.'
-        : 'Rekaman GPS asli disimpan dengan elevasi kontur.',
+      elevationSource === 'dem'
+        ? 'Rekaman GPS asli disimpan dengan elevasi kontur.'
+        : elevationSource === 'gps'
+          ? 'Rekaman GPS asli disimpan. Elevasi kontur tidak tersedia, memakai elevasi GPS.'
+          : 'Rekaman tersimpan tanpa data elevasi. Gunakan "Koreksi Elevasi" di detail aktivitas.',
     );
     return result;
   }, [drainNativeBuffer, stopWatch, persist, stopBackgroundService]);
@@ -667,6 +685,7 @@ export function useActivityRecorder() {
       activityType: activityRef.current,
       distanceMeters: finishResult.distanceMeters,
       elevationGain: finishResult.elevationGainMeters,
+      elevationSource: finishResult.elevationSource,
       durationSeconds: finishResult.durationSeconds,
       coordinates: finishResult.coordinates,
       weather,

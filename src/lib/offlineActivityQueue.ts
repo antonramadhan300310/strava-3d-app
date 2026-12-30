@@ -1,4 +1,4 @@
-import type { ActivityType } from './valhalla';
+import { enrichRecordedTrack, type ActivityType, type ElevationSource } from './valhalla';
 import type { ActivityWeather } from './weatherService';
 import { parseHikeWaypoints, type HikeWaypoint } from './hikeWaypoints';
 import type { LngLatEle } from './polyline';
@@ -25,6 +25,8 @@ export type QueuedActivity = {
   activity_type: ActivityType;
   distance_meters: number;
   elevation_gain: number;
+  /** Where the profile came from; absent on items queued before this marker. */
+  elevation_source?: ElevationSource | null;
   duration_seconds: number;
   coordinates: LngLatEle[];
   weather: ActivityWeather | null;
@@ -90,6 +92,7 @@ export function enqueueOfflineActivity(
     activity_type: activity.activityType,
     distance_meters: activity.distanceMeters,
     elevation_gain: activity.elevationGain,
+    elevation_source: activity.elevationSource ?? null,
     duration_seconds: activity.durationSeconds,
     coordinates: activity.coordinates,
     weather: activity.weather ?? null,
@@ -105,6 +108,32 @@ export function enqueueOfflineActivity(
 
 export function offlineQueueSize(userId: string | null): number {
   return readOfflineQueue(userId).length;
+}
+
+/**
+ * Recomputes a queued recording's elevation before upload.
+ *
+ * A recording made while offline may have been queued with `0 m` because the
+ * DEM request failed; the reconnect is the second chance to fetch the ground
+ * profile. The geometry is untouched, so a failed request simply keeps the
+ * queued values and the upload still happens.
+ */
+export async function prepareQueuedActivityForUpload(
+  item: QueuedActivity,
+): Promise<QueuedActivity> {
+  if (item.elevation_gain && item.elevation_source !== 'unavailable') return item;
+  try {
+    const enriched = await enrichRecordedTrack(item.coordinates);
+    return {
+      ...item,
+      coordinates: enriched.coordinates,
+      distance_meters: enriched.distanceMeters,
+      elevation_gain: enriched.elevationGainMeters,
+      elevation_source: enriched.elevationSource,
+    };
+  } catch {
+    return item;
+  }
 }
 
 /**
@@ -125,18 +154,20 @@ export async function flushOfflineActivityQueue(userId: string | null): Promise<
   try {
     for (const item of mine) {
       try {
+        const prepared = await prepareQueuedActivityForUpload(item);
         await saveRecordedActivity({
-          userId: item.user_id,
-          title: item.title,
-          activityType: item.activity_type,
-          distanceMeters: item.distance_meters,
-          elevationGain: item.elevation_gain,
-          durationSeconds: item.duration_seconds,
-          coordinates: item.coordinates,
-          weather: item.weather,
-          rpe: item.rpe,
-          waypoints: parseHikeWaypoints(item.waypoints),
-          gearId: item.gear_id ?? null,
+          userId: prepared.user_id,
+          title: prepared.title,
+          activityType: prepared.activity_type,
+          distanceMeters: prepared.distance_meters,
+          elevationGain: prepared.elevation_gain,
+          elevationSource: prepared.elevation_source ?? null,
+          durationSeconds: prepared.duration_seconds,
+          coordinates: prepared.coordinates,
+          weather: prepared.weather,
+          rpe: prepared.rpe,
+          waypoints: parseHikeWaypoints(prepared.waypoints),
+          gearId: prepared.gear_id ?? null,
         });
         saved += 1;
       } catch {
