@@ -173,6 +173,80 @@ public class AllmovaTrackingPlugin extends Plugin {
         call.resolve(result);
     }
 
+    /**
+     * Whether this APK ships the native screen-off navigation engine. Builds
+     * before Fase B do not answer the call at all, and the web layer keeps
+     * posting its own notifications/voice in that case.
+     */
+    @PluginMethod
+    public void hasNativeNavigation(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("available", true);
+        call.resolve(result);
+    }
+
+    /**
+     * Pushes the guide polyline and its maneuvers into the foreground service.
+     *
+     * The service evaluates every GPS fix natively, so guidance keeps working
+     * while the WebView is frozen with the screen off. The payload is kept even
+     * when the service is not running yet (the recording usually starts after
+     * the route is chosen), and {@link AllmovaTrackingService} re-applies it on
+     * `onCreate`/`onStartCommand`.
+     */
+    @PluginMethod
+    public void setNavigationRoute(PluginCall call) {
+        JSArray coordinates = call.getArray("coordinates");
+        if (coordinates == null || coordinates.length() < 2) {
+            call.reject("coordinates wajib berisi minimal dua titik [lat, lng].");
+            return;
+        }
+
+        JSObject payload = new JSObject();
+        payload.put("coordinates", coordinates);
+        JSArray turns = call.getArray("turns");
+        payload.put("turns", turns == null ? new JSArray() : turns);
+        payload.put("activityType", call.getString("activityType", "cycling"));
+        payload.put("notificationsEnabled", call.getBoolean("notificationsEnabled", true));
+        payload.put("voiceEnabled", call.getBoolean("voiceEnabled", true));
+
+        try {
+            AllmovaTrackingService.setNavigationRoute(payload.toString());
+            JSObject result = new JSObject();
+            result.put("applied", true);
+            call.resolve(result);
+        } catch (Exception error) {
+            call.reject("Gagal mengirim rute navigasi ke layanan GPS.", error);
+        }
+    }
+
+    /** Drops the guide route and the lingering watch card. */
+    @PluginMethod
+    public void clearNavigationRoute(PluginCall call) {
+        try {
+            AllmovaTrackingService.clearNavigationRoute();
+            call.resolve();
+        } catch (Exception error) {
+            call.reject("Gagal menghapus rute navigasi native.", error);
+        }
+    }
+
+    /**
+     * Mirrors the HUD toggles: `notificationsEnabled` gates the watch card and
+     * `voiceEnabled` gates the Indonesian TTS cue.
+     */
+    @PluginMethod
+    public void updateNavigationPrefs(PluginCall call) {
+        try {
+            AllmovaTrackingService.setNavigationPreferences(
+                    Boolean.TRUE.equals(call.getBoolean("notificationsEnabled", true)),
+                    Boolean.TRUE.equals(call.getBoolean("voiceEnabled", true)));
+            call.resolve();
+        } catch (Exception error) {
+            call.reject("Gagal memperbarui preferensi navigasi.", error);
+        }
+    }
+
     /** Called by the foreground service on the main thread for every fix. */
     static void emitLocation(JSONObject fix) {
         AllmovaTrackingPlugin plugin = instanceRef.get();

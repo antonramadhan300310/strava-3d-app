@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import type { NativeNavigationPayload } from './nativeNavigation';
 
 export type SavedMedia = {
   /** `content://media/...` URI of the new gallery row. */
@@ -32,6 +33,13 @@ type AllmovaTrackingPlugin = {
     count: number;
   }>;
   clearFixBuffer(): Promise<void>;
+  hasNativeNavigation(): Promise<{ available: boolean }>;
+  setNavigationRoute(options: NativeNavigationPayload): Promise<{ applied: boolean }>;
+  clearNavigationRoute(): Promise<void>;
+  updateNavigationPrefs(options: {
+    notificationsEnabled: boolean;
+    voiceEnabled: boolean;
+  }): Promise<void>;
   openExternalUrl(options: { url: string }): Promise<void>;
   saveMediaToGallery(options: { filePath: string; mimeType: string }): Promise<SavedMedia>;
   saveFileToDownloads(options: {
@@ -155,6 +163,70 @@ export async function hasNativeRecordingEngine(): Promise<boolean> {
     return result?.available === true;
   } catch {
     return false;
+  }
+}
+
+let nativeNavigationSupport: Promise<boolean> | null = null;
+
+async function detectNativeNavigation(): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const result = await AllmovaTracking.hasNativeNavigation();
+    return result?.available === true;
+  } catch {
+    // An older APK does not implement the method: the call rejects.
+    return false;
+  }
+}
+
+/**
+ * Whether this APK ships the native screen-off navigation engine (Fase B).
+ *
+ * Resolved once per page: the capability cannot change while the bundle is
+ * loaded. `false` means the JS fallback of Fase A stays in charge.
+ */
+export function hasNativeNavigation(): Promise<boolean> {
+  if (!nativeNavigationSupport) nativeNavigationSupport = detectNativeNavigation();
+  return nativeNavigationSupport;
+}
+
+/**
+ * Hands the guide route to the foreground service so maneuvers keep firing
+ * with the screen off. Returns `false` when the native engine is unavailable or
+ * the payload was rejected, which keeps the JS fallback in charge.
+ */
+export async function setNativeNavigationRoute(
+  payload: NativeNavigationPayload,
+): Promise<boolean> {
+  if (!isNativeAndroid() || !payload) return false;
+  try {
+    const result = await AllmovaTracking.setNavigationRoute(payload);
+    return result?.applied === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Drops the native guide route and the watch card it left behind. */
+export async function clearNativeNavigationRoute(): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    await AllmovaTracking.clearNavigationRoute();
+  } catch {
+    // Old APKs and a dead bridge are both fine: nothing to clear.
+  }
+}
+
+/** Mirrors the HUD toggles (watch card + voice) into the native service. */
+export async function updateNativeNavigationPrefs(prefs: {
+  notificationsEnabled: boolean;
+  voiceEnabled: boolean;
+}): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    await AllmovaTracking.updateNavigationPrefs(prefs);
+  } catch {
+    // Preferences are best-effort; navigation must never fail because of them.
   }
 }
 

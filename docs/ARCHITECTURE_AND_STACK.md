@@ -188,8 +188,9 @@ flowchart TD
 | File | Tanggung jawab |
 | --- | --- |
 | `MainActivity.java` | Mendaftarkan `AllmovaTrackingPlugin` sebelum `super.onCreate`. |
-| `AllmovaTrackingPlugin.java` | Bridge: `startTrackingService`/`stopTrackingService`, `hasRecordingEngine`, `getBufferedFixes`, `clearFixBuffer`, `saveMediaToGallery`, `saveFileToDownloads`, `openExternalUrl`. Meminta izin lokasi (dan `POST_NOTIFICATIONS` API 33+) sebelum `startForegroundService`. |
-| `AllmovaTrackingService.java` | Foreground service + `FusedLocationProviderClient` + `PARTIAL_WAKE_LOCK` + notifikasi persisten. |
+| `AllmovaTrackingPlugin.java` | Bridge: `startTrackingService`/`stopTrackingService`, `hasRecordingEngine`, `getBufferedFixes`, `clearFixBuffer`, `hasNativeNavigation`, `setNavigationRoute`, `clearNavigationRoute`, `updateNavigationPrefs`, `saveMediaToGallery`, `saveFileToDownloads`, `openExternalUrl`. Meminta izin lokasi (dan `POST_NOTIFICATIONS` API 33+) sebelum `startForegroundService`. |
+| `AllmovaTrackingService.java` | Foreground service + `FusedLocationProviderClient` + `PARTIAL_WAKE_LOCK` + notifikasi persisten (`allmova_tracking_channel`, id 1001). Menyimpan state rute navigasi dan menjalankan `NavigationEngine` pada setiap fix; memposting kartu belokan di channel HIGH `allmova_navigation_turns` (id tetap 1002) dan mengucapkan panduan lewat TTS. |
+| `NavigationEngine.java` | Matematika navigasi murni (tanpa API Android): proyeksi fix ke polyline, histeresis off-route 45/35 m, tiba < 30 m, cooldown 60 s, pemicu adaptif 150/30 m (sepeda) & 50/15 m (run/walk/hike), maksimal 2 pemicu per belokan, teks kartu jam dan kalimat TTS. |
 | `GpsFixBuffer.java` | Buffer in-memory + JSONL di `filesDir`, indeks monoton, cap 60k, trim/clear. |
 
 ### 5.1 Backward-compatibility: `hasRecordingEngine()`
@@ -197,6 +198,36 @@ APK lama (dibangun sebelum mesin native ada) tidak menjawab `hasRecordingEngine(
 `hasNativeRecordingEngine()` (`nativeTrackingService.ts`) mengembalikan `false` bila bridge tidak
 merespons, dan `useActivityRecorder` lalu jatuh ke watcher `@capacitor-community/background-geolocation`.
 Dengan begitu bundle OTA baru tetap berjalan di APK lama tanpa crash, hanya tanpa buffer native.
+
+### 5.2 Navigasi native saat layar mati (Fase B)
+
+WebView yang di-throttle tidak bisa memicu notifikasi/suara tepat waktu, jadi mesin navigasi
+dipindahkan ke foreground service dan web hanya mengirim data rute:
+
+```mermaid
+flowchart LR
+    A["useGuideProgress<br/>buildNativeNavigationPayload()"] -->|"setNavigationRoute({coords,turns,prefs})"| B["AllmovaTrackingPlugin"]
+    B --> C["AllmovaTrackingService<br/>pendingRouteJson + applyPendingNavigation()"]
+    C --> D["NavigationEngine.Session.onFix()<br/>proyeksi · off-route 45/35 m · tiba 30 m<br/>150/30 m (sepeda) · 50/15 m (kaki)"]
+    D --> E["NotificationManager.notify(1002)<br/>channel HIGH allmova_navigation_turns"]
+    D --> F["TextToSpeech id-ID<br/>USAGE_ASSISTANCE_NAVIGATION_GUIDANCE"]
+    E --> G["Smartwatch (Wear OS/Garmin/Amazfit)"]
+    A -.->|"hasNativeNavigation() == true → JS diam"| H["Pemicu JS Fase A"]
+```
+
+- `hasNativeNavigation()` di-*feature-detect*: APK lama menolak panggilan → `false` → `useGuideProgress`
+  tetap memakai `advanceTurnNotifications` + `routeVoice` seperti Fase A. Di APK baru kedua pemicu JS
+  dimatikan agar tidak ada notifikasi/suara ganda, tetapi banner `GuideHud` tetap diperbarui dari
+  progres JS.
+- Channel `allmova_navigation_turns` **terpisah** dari `allmova_tracking_channel` (yang tetap
+  `IMPORTANCE_LOW`): hanya channel HIGH yang di-mirror ke jam dan bergetar. Id notifikasi tetap
+  `1002` sehingga kartu berikutnya menggantikan yang lama, dan `clearNavigationRoute()`
+  (atau `stopTrackingService` → `onDestroy`) membatalkannya.
+- TTS memakai `android.speech.tts.TextToSpeech` bawaan (tanpa dependency baru), `Locale("id", "ID")`
+  dengan fallback locale default, `QUEUE_FLUSH`, lalu `stop()`/`shutdown()` di `onDestroy()`.
+- Rute tetap tersimpan di service sebelum recording dimulai, jadi urutan "pilih rute → Start" tidak
+  kehilangan data. Semua konstanta ambang ada di `NavigationEngine` dan dijaga
+  `npm run test:native-nav`.
 
 ## 6. Alur Data & Keamanan
 
