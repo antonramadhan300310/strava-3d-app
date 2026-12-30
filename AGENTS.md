@@ -329,6 +329,36 @@ dev server before building, and delete `.next/` before restarting it afterwards.
   `active` card with the category badge, a lime gradient progress bar and Sisa Jarak / Sisa
   Elevasi / Gradien Rata-rata. `status: 'none'` renders nothing, so the banner disappears on the
   descent. OTA-safe: JS/TS only. Tests: `npm run test:climb`.
+- `src/lib/guideRoute.ts` + `src/lib/valhallaTurns.ts` + `src/lib/turnNotifications.ts`
+  — **Fase A: Navigasi Turn-by-Turn & Notifikasi Smartwatch**. `RouteTurn`
+  (`{ alongMeters, direction, instruction, streetName? }`, directions `left | slight-left | right |
+  slight-right | uturn | straight | arrive`) and `deriveTurnsFromCoordinates(coordinates)` live in
+  `guideRoute.ts`; the derivation is the fallback for imported GPX / curated routes: heading is
+  measured over an 18 m window either side of every vertex, 25–45° = slight, 45–135° = sharp,
+  >135° = uturn, and two candidates closer than `TURN_MIN_SPACING_METERS` (50 m) collapse into the
+  sharper one. `guideRouteTurns(route)` prefers `route.turns` (Valhalla maneuvers) and otherwise
+  caches the derivation per route object in a `WeakMap`. `computeGuideProgress` now also returns
+  `nextTurn`, `nextTurnIndex` and `distanceToNextTurnMeters` (first turn with
+  `alongMeters > along + 0.5`), which the hook and the HUD read.
+  `valhallaTurns.ts` maps `trip.legs[].maneuvers` (`mapValhallaManeuverType`: Valhalla codes →
+  the compact vocabulary, "continue straight"/arrival dropped) and flattens them with
+  `begin_shape_index` plus chained per-leg shape lengths into one absolute `alongMeters` axis;
+  `fetchRoute` (`valhalla.ts`), `planRoute` and `planRouteSegment` (`routePlannerEngine.ts`,
+  `PlannedSegment.turns`) carry the result.
+  `turnNotifications.ts` is the watch layer: channel `allmova_navigation_turns` (importance
+  HIGH/4, so Android mirrors it to Wear OS / Garmin / Amazfit / Huawei / Mi Band), one fixed
+  `TURN_NOTIFICATION_ID` (44001) so a new maneuver replaces the previous card, and the pure
+  `advanceTurnNotifications` anti-spam machine: adaptive lead distances (`TURN_TRIGGER_METERS`,
+  cycling 150 m/30 m, run/walk/hike 50 m/15 m), at most two alerts per turn (approach then
+  execute, never repeated), off-route throttled by `TURN_OFF_ROUTE_COOLDOWN_MS` (60 s) while
+  back-on-route always fires. Card text is watch-sized: `↱ 150m • Belok Kanan` +
+  `Jl. Cibeureum • Sisa 6,4 km`, `⚠️ Keluar Jalur`, `✓ Kembali ke Rute`.
+  `useGuideProgress(route, position, active, voiceEnabled, { activityType, smartwatchEnabled })`
+  resets the tracker per session, primes the channel/permission, posts the card and calls
+  `routeVoice.announceTurnCue` (the existing mute toggle still wins). `GuideHud` shows the
+  next-turn pill plus a **Watch** toggle persisted in `allmova_smartwatch_turns` (default on, so
+  `localStorage` remains the only storage). Every native call no-ops on the web. OTA-safe: JS/TS
+  only. Tests: `node scripts/turn-navigation.test.mjs`.
 - `src/lib/hikeWaypoints.ts` + `src/lib/waypointMarker.ts` + `src/components/HikeWaypointSheet.tsx`
   + `src/components/WaypointList.tsx` + `src/components/WaypointOverlayCard.tsx` — **Tandai Pos**
   for Mode Hike. `HikeWaypoint` (`id`, `name`, `category` `pos|water|camp|summit|basecamp`, `lat`,
@@ -803,13 +833,16 @@ npm run test:notifications  # workout reminder schedule + FCM payload/token help
 npm run test:manifest       # Android 13/14 manifest merge, google-services gating, CI secret injection (scripts/android-manifest.test.mjs)
 node scripts/hike-waypoints.test.mjs  # pos numbering, parse/fallback, flyover overlay timing
 node scripts/beacon.test.mjs         # beacon token, 150-point downsample, share URL, offline catch-up
+node scripts/turn-navigation.test.mjs  # turn derivation, next-turn maths, adaptive trigger/anti-spam, watch card text, Valhalla maneuvers
 npm run test:hudvideo       # elapsed→progress, 30 s trim clamp, video↔GPS sync, sample windows (scripts/hud-video.test.mjs)
 npm run test:yearvideo      # year video plan: period filter/labels/sub-periods, chronological order, [-1,1] normalisation, milestones, cumulative counters, monthly running date (scripts/year-video-plan.test.mjs)
 npm test                    # all of the above (the waypoint suite is run separately)
 ```
 
 All of them transpile the real `src/lib/*.ts` with the `typescript` package and stub only the
-platform boundary (Supabase client factory / Capacitor bridge / `fetch`). The GPX tests need no stub:
+platform boundary (Supabase client factory / Capacitor bridge / `fetch`). Any suite that
+transpiles `valhalla.ts` or `routePlannerEngine.ts` must also transpile `valhallaTurns`
+(the shared maneuver reader they import). The GPX tests need no stub:
 the parser avoids `DOMParser` on purpose. The GPS and power tests import `@turf/turf` from the
 transpiled copy in `/tmp`, so the harness pins that specifier to `import.meta.resolve`.
 
@@ -888,6 +921,14 @@ The product/technical documentation lives in `docs/` and is kept in sync with `m
 
 Recently shipped and stable on `main`:
 
+- **Fase A — Navigasi Turn-by-Turn & Notifikasi Smartwatch** — `RouteTurn` +
+  `deriveTurnsFromCoordinates` in `guideRoute.ts`, `nextTurn`/`distanceToNextTurnMeters` in
+  `computeGuideProgress`, Valhalla maneuver extraction in `valhallaTurns.ts` (also carried by
+  `fetchRoute`, `planRoute`, `planRouteSegment`), and `turnNotifications.ts`: HIGH-importance
+  `allmova_navigation_turns` channel, one fixed notification id, adaptive 150/30 m (cycling) and
+  50/15 m (run/walk/hike) triggers with max two alerts per turn and a 60 s off-route cooldown.
+  `GuideHud` shows the next maneuver and a Smartwatch toggle; `routeVoice` speaks the cue.
+  OTA-safe: JS/TS only. Tests: `node scripts/turn-navigation.test.mjs`.
 - **Rekap 4 periode (Full Year / Half Year / Quarter / Bulanan)** — `RecapPeriod` +
   `filterActivitiesByPeriod` / `getAvailableSubPeriods` / `formatPeriodLabel` in
   `yearSummary.ts`, a period-aware `computeYearSummary` and `buildYearVideoPlan`, an adaptive

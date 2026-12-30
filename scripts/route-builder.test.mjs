@@ -107,6 +107,7 @@ const transpile = async (name) => {
 };
 
 await transpile('polyline');
+await transpile('valhallaTurns');
 await transpile('routeSegments');
 await transpile('routePlannerEngine');
 

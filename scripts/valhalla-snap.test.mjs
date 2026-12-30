@@ -115,6 +115,7 @@ const transpile = async (name) => {
 };
 
 await transpile('polyline');
+await transpile('valhallaTurns');
 await transpile('valhalla');
 await transpile('recordingDuration');
 await transpile('hikeWaypoints');

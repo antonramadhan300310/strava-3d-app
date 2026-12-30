@@ -58,6 +58,7 @@ for (const name of [
   'recordingDuration',
   'metrics',
   'gpsFilter',
+  'valhallaTurns',
   'valhalla',
   'flyoverStats',
   'hudTimeline',

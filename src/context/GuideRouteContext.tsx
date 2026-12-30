@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useMemo, useState, type ReactNo
 import type { GuideRoute } from '@/lib/guideRoute';
 
 type GuideRouteContextValue = {
+  /** Carries `turns` (Valhalla maneuvers) through untouched; see `GuideRoute`. */
   activeGuideRoute: GuideRoute | null;
   setGuideRoute: (route: GuideRoute) => void;
   clearGuideRoute: () => void;

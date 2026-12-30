@@ -3,6 +3,8 @@
  * for WebViews where `speechSynthesis` is missing or silently fails.
  */
 
+import type { RouteTurnDirection } from './guideRoute';
+
 export type RouteVoiceEvent = 'off-route' | 'back-on-route' | 'arrived';
 
 const MUTE_KEY = 'allmova_route_voice_muted';
@@ -59,7 +61,7 @@ function speechAvailable(): boolean {
   );
 }
 
-function playBeep(event: RouteVoiceEvent): void {
+function playBeep(tones: Tone[]): void {
   if (typeof window === 'undefined') return;
   const AudioContextCtor =
     window.AudioContext ??
@@ -72,7 +74,7 @@ function playBeep(event: RouteVoiceEvent): void {
     if (context.state === 'suspended') void context.resume();
 
     const now = context.currentTime;
-    for (const tone of TONES[event]) {
+    for (const tone of tones) {
       const oscillator = context.createOscillator();
       const gain = context.createGain();
       const start = now + tone.startOffset;
@@ -94,9 +96,9 @@ function playBeep(event: RouteVoiceEvent): void {
   }
 }
 
-function speak(text: string, event: RouteVoiceEvent): void {
+function speak(text: string, tones: Tone[]): void {
   if (!speechAvailable()) {
-    playBeep(event);
+    playBeep(tones);
     return;
   }
 
@@ -112,7 +114,7 @@ function speak(text: string, event: RouteVoiceEvent): void {
     const fallback = () => {
       if (settled) return;
       settled = true;
-      playBeep(event);
+      playBeep(tones);
     };
     utterance.onend = () => {
       settled = true;
@@ -129,7 +131,7 @@ function speak(text: string, event: RouteVoiceEvent): void {
       else settled = true;
     }, 1200);
   } catch {
-    playBeep(event);
+    playBeep(tones);
   }
 }
 
@@ -150,11 +152,54 @@ export function announceRouteEvent(event: RouteVoiceEvent): void {
   if (event === lastEvent && event !== 'off-route') return;
   lastEvent = event;
 
-  speak(PHRASES[event], event);
+  speak(PHRASES[event], TONES[event]);
 }
 
 /** Lets a fresh guide session re-arm the alerts. */
 export function resetRouteVoiceSession(): void {
   lastOffRouteAt = 0;
   lastEvent = null;
+}
+
+const TURN_PHRASES: Record<RouteTurnDirection, string> = {
+  left: 'belok kiri',
+  'slight-left': 'agak ke kiri',
+  right: 'belok kanan',
+  'slight-right': 'agak ke kanan',
+  uturn: 'putar balik',
+  straight: 'lurus terus',
+  arrive: 'tiba di tujuan',
+};
+
+const TURN_APPROACH_TONES: Tone[] = [{ frequency: 780, startOffset: 0, duration: 0.14 }];
+const TURN_EXECUTE_TONES: Tone[] = [
+  { frequency: 940, startOffset: 0, duration: 0.12 },
+  { frequency: 1180, startOffset: 0.16, duration: 0.18 },
+];
+
+export type TurnVoiceCue = {
+  direction: RouteTurnDirection;
+  stage: 'approach' | 'execute';
+  distanceMeters: number;
+  streetName?: string;
+};
+
+/** `Dalam 150 meter, belok kanan ke Jl. Cibeureum` / `Sekarang belok kanan`. */
+export function buildTurnPhrase(cue: TurnVoiceCue): string {
+  const direction = TURN_PHRASES[cue.direction] ?? TURN_PHRASES.straight;
+  const street = cue.streetName ? ` ke ${cue.streetName}` : '';
+  if (cue.stage === 'execute') return `Sekarang ${direction}${street}`;
+  const rounded = Math.max(10, Math.round(cue.distanceMeters / 10) * 10);
+  return `Dalam ${rounded} meter, ${direction}${street}`;
+}
+
+/**
+ * Speaks one maneuver cue. Deduplication lives in `advanceTurnNotifications`,
+ * so this function always speaks: the same phrase can legitimately repeat on a
+ * different turn. The existing mute toggle still wins.
+ */
+export function announceTurnCue(cue: TurnVoiceCue): void {
+  if (isRouteVoiceMuted()) return;
+  const tones = cue.stage === 'execute' ? TURN_EXECUTE_TONES : TURN_APPROACH_TONES;
+  speak(buildTurnPhrase(cue), tones);
 }

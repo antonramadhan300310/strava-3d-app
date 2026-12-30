@@ -1,6 +1,7 @@
 import type { ActivityType } from './valhalla';
 import type { LngLat, LngLatEle } from './polyline';
 import type { RouteProvider } from './routePlannerEngine';
+import type { RouteTurn } from './guideRoute';
 
 /** Routing mode of a single leg between two waypoints. */
 export type SegmentRoutingMode = 'snap' | 'straight';
@@ -21,6 +22,8 @@ export type PlannedSegment = {
   provider: RouteProvider;
   /** True when a `snap` request was replaced by the straight connector. */
   usedStraightFallback: boolean;
+  /** Valhalla maneuvers of this leg, relative to the leg's own start. */
+  turns?: RouteTurn[];
 };
 
 /** Waypoints plus one mode/geometry per leg, kept in a single atomic state. */
